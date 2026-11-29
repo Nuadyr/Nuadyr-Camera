@@ -33,6 +33,17 @@ class CameraController(context: Context) {
     var flashOn by mutableStateOf(false)
         private set
 
+    /** True while the front camera is open. It has no flash of its own, so the screen lights up instead. */
+    var isFront by mutableStateOf(false)
+        private set
+
+    /** Front camera: whether the screen is lit white while the photo is taken. */
+    var screenFlashOn by mutableStateOf(false)
+        private set
+
+    /** The flash button is shown for a rear camera with a flash, and always for the front camera. */
+    val flashControlVisible: Boolean get() = isFront || flashAvailable
+
     /** True while autofocus is locked on (the focus ring is green). False for fixed-focus cameras. */
     var focused by mutableStateOf(false)
         private set
@@ -70,9 +81,16 @@ class CameraController(context: Context) {
         setFocusListener { locked -> focused = locked }
     }
 
+    init {
+        isFront = view.facing == CameraKit.FACING_FRONT
+    }
+
     fun toggleFlash() {
-        if (!flashAvailable) return
-        applyFlash(!flashOn)
+        if (isFront) {
+            screenFlashOn = !screenFlashOn
+        } else if (flashAvailable) {
+            applyFlash(!flashOn)
+        }
     }
 
     /**
@@ -90,6 +108,7 @@ class CameraController(context: Context) {
         flashAvailable = false
         focused = false
         view.toggleFacing()
+        isFront = view.facing == CameraKit.FACING_FRONT
     }
 
     /** Takes a picture and returns its JPEG bytes, or null if the camera never delivered one. */

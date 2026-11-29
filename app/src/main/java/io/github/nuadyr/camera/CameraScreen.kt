@@ -1,11 +1,14 @@
 package io.github.nuadyr.camera
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -43,7 +46,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,6 +74,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -76,16 +82,25 @@ import kotlinx.coroutines.withContext
 
 private const val NOTICE_MILLIS = 2_500L
 
+private const val MILLIS_PER_SECOND = 1_000L
+
+/** Front-camera screen flash: time for the white screen to light the face and for auto exposure to settle. */
+private const val SCREEN_FLASH_LEAD_MILLIS = 400L
+
+private const val NO_COUNTDOWN = 0
+
+private const val BAR_SCRIM_ALPHA = 0.4f
+
 /** Autofocus can flip between focused and searching quickly; wait this long before bringing the controls back. */
 private const val CONTROLS_RETURN_DELAY_MILLIS = 400L
 
-private val FocusGreen = Color(0xFF34C759)
+internal val FocusGreen = Color(0xFF34C759)
 
 /** A short message shown over the viewfinder. The id makes the same text show again when repeated. */
 private data class Notice(val text: String, val id: Long = System.nanoTime())
 
 @Composable
-fun CameraScreen() {
+fun CameraScreen(shutterKeys: ShutterKeys) {
     val context = LocalContext.current
     var hasPermission by remember { mutableStateOf(context.hasCameraPermission()) }
     var denied by rememberSaveable { mutableStateOf(false) }
@@ -109,7 +124,7 @@ fun CameraScreen() {
             .background(if (hasPermission) Color.Black else MaterialTheme.colorScheme.background),
     ) {
         if (hasPermission) {
-            CameraContent()
+            CameraContent(shutterKeys)
         } else {
             PermissionPrompt(
                 showSettings = denied,
@@ -125,12 +140,16 @@ fun CameraScreen() {
 }
 
 @Composable
-private fun CameraContent() {
+private fun CameraContent(shutterKeys: ShutterKeys) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val controller = remember { CameraController(context) }
+    val settings = remember { CameraSettings(context) }
 
     var busy by remember { mutableStateOf(false) }
+    var secondsLeft by remember { mutableIntStateOf(NO_COUNTDOWN) }
+    var screenFlashLit by remember { mutableStateOf(false) }
+    var shotJob by remember { mutableStateOf<Job?>(null) }
 
     // Once autofocus is green only the shutter stays; the other controls return shortly after focus is lost.
     var controlsHidden by remember { mutableStateOf(false) }
@@ -157,11 +176,23 @@ private fun CameraContent() {
         }
     }
 
+    // While a countdown runs the shutter cancels it; once the capture itself has started it is ignored.
     val takePhoto: () -> Unit = {
-        if (!busy) {
+        if (secondsLeft != NO_COUNTDOWN) {
+            shotJob?.cancel()
+        } else if (!busy) {
             busy = true
-            scope.launch {
+            shotJob = scope.launch {
                 try {
+                    for (second in settings.timerSeconds downTo 1) {
+                        secondsLeft = second
+                        delay(MILLIS_PER_SECOND)
+                    }
+                    secondsLeft = NO_COUNTDOWN
+                    if (controller.isFront && controller.screenFlashOn) {
+                        screenFlashLit = true
+                        delay(SCREEN_FLASH_LEAD_MILLIS)
+                    }
                     val jpeg = controller.capture()
                     notice = if (jpeg == null) {
                         Notice(failedText)
@@ -174,16 +205,37 @@ private fun CameraContent() {
                 } catch (e: Exception) {
                     notice = Notice(failedText)
                 } finally {
+                    secondsLeft = NO_COUNTDOWN
+                    screenFlashLit = false
                     busy = false
                 }
             }
         }
     }
 
+    // Volume keys act as the shutter only while the setting is on and this screen is showing.
+    val currentShutter by rememberUpdatedState(takePhoto)
+    DisposableEffect(shutterKeys, settings.volumeShutter) {
+        shutterKeys.onPress = if (settings.volumeShutter) ({ currentShutter() }) else null
+        onDispose { shutterKeys.onPress = null }
+    }
+
+    ScreenFlashBrightness(lit = screenFlashLit)
+
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(factory = { controller.view }, modifier = Modifier.fillMaxSize())
 
+        if (settings.gridOn) GridOverlay(modifier = Modifier.fillMaxSize())
+        if (settings.levelOn) LevelOverlay(modifier = Modifier.fillMaxSize())
+
         FocusRing(focused = controller.focused, modifier = Modifier.align(Alignment.Center))
+
+        // Front-camera screen flash: a white sheet over the viewfinder, under the controls.
+        if (screenFlashLit) Box(modifier = Modifier.fillMaxSize().background(Color.White))
+
+        if (secondsLeft != NO_COUNTDOWN) {
+            CountdownBadge(seconds = secondsLeft, modifier = Modifier.align(Alignment.Center))
+        }
 
         notice?.let {
             NoticeBanner(
@@ -195,13 +247,17 @@ private fun CameraContent() {
             )
         }
 
-        ControlBar(
-            controller = controller,
-            busy = busy,
-            controlsHidden = controlsHidden,
-            onShutter = takePhoto,
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+        Column(modifier = Modifier.align(Alignment.BottomCenter)) {
+            AnimatedVisibility(visible = !controlsHidden) {
+                OptionsBar(settings = settings)
+            }
+            ControlBar(
+                controller = controller,
+                busy = busy && secondsLeft == NO_COUNTDOWN,
+                controlsHidden = controlsHidden,
+                onShutter = takePhoto,
+            )
+        }
     }
 }
 
@@ -241,7 +297,13 @@ private fun ControlBar(
     onShutter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scrim by animateColorAsState(Color.Black.copy(alpha = if (controlsHidden) 0f else 0.4f), label = "scrim")
+    val scrim by animateColorAsState(Color.Black.copy(alpha = if (controlsHidden) 0f else BAR_SCRIM_ALPHA), label = "scrim")
+    val flashLabel = when {
+        controller.isFront && controller.screenFlashOn -> R.string.screen_flash_on
+        controller.isFront -> R.string.screen_flash_off
+        controller.flashOn -> R.string.flash_on
+        else -> R.string.flash_off
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -261,15 +323,82 @@ private fun ControlBar(
         }
         // The slot stays reserved when there is no flash, so the other controls do not jump around.
         Slot {
-            AnimatedVisibility(visible = controller.flashAvailable && !controlsHidden) {
+            AnimatedVisibility(visible = controller.flashControlVisible && !controlsHidden) {
                 ControlButton(
-                    label = stringResource(if (controller.flashOn) R.string.flash_on else R.string.flash_off),
+                    label = stringResource(flashLabel),
+                    description = if (controller.isFront) stringResource(R.string.screen_flash_description) else null,
                     onClick = controller::toggleFlash,
                 )
             }
         }
         Slot { ShutterButton(busy = busy, onClick = onShutter) }
     }
+}
+
+/** Timer, Grid, Level and Volume-key toggles. Each label states the current setting. */
+@Composable
+private fun OptionsBar(settings: CameraSettings) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = BAR_SCRIM_ALPHA))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Slot {
+            ControlButton(
+                label = if (settings.timerSeconds == TIMER_OFF) {
+                    stringResource(R.string.timer_off)
+                } else {
+                    stringResource(R.string.timer_seconds, settings.timerSeconds)
+                },
+                onClick = settings::cycleTimer,
+            )
+        }
+        Slot {
+            ControlButton(
+                label = stringResource(if (settings.gridOn) R.string.grid_on else R.string.grid_off),
+                onClick = settings::toggleGrid,
+            )
+        }
+        Slot {
+            ControlButton(
+                label = stringResource(if (settings.levelOn) R.string.level_on else R.string.level_off),
+                onClick = settings::toggleLevel,
+            )
+        }
+        Slot {
+            ControlButton(
+                label = stringResource(if (settings.volumeShutter) R.string.volume_on else R.string.volume_off),
+                description = stringResource(
+                    if (settings.volumeShutter) R.string.volume_on_description else R.string.volume_off_description,
+                ),
+                onClick = settings::toggleVolumeShutter,
+            )
+        }
+    }
+}
+
+/** Full screen brightness while the front-camera screen flash is lit; the user's own setting returns afterwards. */
+@Composable
+private fun ScreenFlashBrightness(lit: Boolean) {
+    val window = LocalContext.current.findActivity()?.window
+    DisposableEffect(lit, window) {
+        if (lit && window != null) {
+            window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL }
+        }
+        onDispose {
+            if (lit && window != null) {
+                window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 /** Focus indicator: white while searching, green once autofocus has locked on. */

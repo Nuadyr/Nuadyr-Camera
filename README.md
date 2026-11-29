@@ -45,8 +45,13 @@ The app is portrait-only (CameraKit reads the display rotation once, when the pr
 A live viewfinder with a bottom bar:
 
 - **Flip**: switch between front and rear camera.
-- **Flash**: toggles flash off/on. It is shown only while the active camera reports flash hardware, so it is usually hidden for the front camera. CameraKit's Camera2 backend supports off and on only.
+- **Flash**: toggles flash off/on. On a rear camera it is shown only while the camera reports flash hardware; CameraKit's Camera2 backend supports off and on only. On the front camera it becomes **Screen flash**: the screen turns white at full brightness for about 0.4 s before the photo (brightness is restored afterwards).
 - **Shutter**: take a photo (disabled while one is being saved).
+- **Options row** (above the bar, hidden with the other controls while focus is green; every choice is remembered):
+  - **Timer**: off, 3 s or 10 s. A big countdown shows; the Shutter (or a volume key) cancels it.
+  - **Grid**: rule-of-thirds lines.
+  - **Level**: horizon line from the gravity sensor (no permission). It turns green within 1 degree and shows the angle as text; hidden when the phone lies flat.
+  - **Volume**: the volume keys take a photo while on (default). Held keys do not repeat.
 
 A **focus ring** sits in the middle of the viewfinder: white while autofocus is searching, **green** once it has locked on. While it is green, everything except the Shutter is hidden (Flip, Flash and the bar background); the Shutter stays exactly where it is. The controls come back about 0.4 s after focus is lost. Fixed-focus cameras (typically the front one) never report focus, so their controls are never hidden.
 
