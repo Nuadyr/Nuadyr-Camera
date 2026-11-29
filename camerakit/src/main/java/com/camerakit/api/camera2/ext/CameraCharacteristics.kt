@@ -2,6 +2,7 @@ package com.camerakit.api.camera2.ext
 
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import androidx.annotation.RequiresApi
 import android.view.SurfaceHolder
 import com.camerakit.type.CameraFlash
@@ -48,3 +49,19 @@ fun CameraCharacteristics.getFlashes(): Array<CameraFlash> {
     }
 }
 
+
+@RequiresApi(21)
+fun CameraCharacteristics.supportsNoiseReductionMode(mode: Int): Boolean {
+    return get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)?.contains(mode) == true
+}
+
+@RequiresApi(21)
+fun CameraCharacteristics.supportsEdgeMode(mode: Int): Boolean {
+    return get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)?.contains(mode) == true
+}
+
+/** ZSL is optional: a device supports it only when it lists [CaptureRequest.CONTROL_ENABLE_ZSL] as a request key. */
+@RequiresApi(26)
+fun CameraCharacteristics.supportsZsl(): Boolean {
+    return availableCaptureRequestKeys.contains(CaptureRequest.CONTROL_ENABLE_ZSL)
+}

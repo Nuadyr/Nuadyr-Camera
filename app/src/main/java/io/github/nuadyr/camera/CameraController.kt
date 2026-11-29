@@ -1,0 +1,121 @@
+package io.github.nuadyr.camera
+
+import android.content.Context
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.camerakit.CameraKit
+import com.camerakit.CameraKitView
+import com.camerakit.type.CameraExtension
+import com.camerakit.type.CameraFlash
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+/** Photo size CameraKit aims for (its own default is 2 MP). It picks the closest size the camera offers. */
+private const val IMAGE_MEGAPIXELS = 12f
+
+/** CameraKit never calls back when a capture fails, so a capture that takes longer than this is given up on. */
+private const val CAPTURE_TIMEOUT_MILLIS = 10_000L
+
+/**
+ * Owns the [CameraKitView] and the camera state the UI needs (flash availability and mode).
+ * Lifecycle calls (onStart / onResume / onPause / onStop) are forwarded by the screen.
+ */
+@Stable
+class CameraController(context: Context) {
+
+    /** True only while the active camera reports flash hardware. Hidden in the UI otherwise. */
+    var flashAvailable by mutableStateOf(false)
+        private set
+
+    var flashOn by mutableStateOf(false)
+        private set
+
+    /** True while autofocus is locked on (the focus ring is green). False for fixed-focus cameras. */
+    var focused by mutableStateOf(false)
+        private set
+
+    /**
+     * Camera extensions (Auto, HDR, Night, ...) the active camera supports. Empty when it has none, in which case
+     * photos use the regular session. Re-read whenever a camera opens, so it changes with [flip].
+     */
+    var extensions by mutableStateOf<List<CameraExtension>>(emptyList())
+        private set
+
+    /** The extension requested with [selectExtension]; null is the regular session. See [extensions] for what applies. */
+    var selectedExtension by mutableStateOf<CameraExtension?>(null)
+        private set
+
+    val view: CameraKitView = CameraKitView(context).apply {
+        setImageMegaPixels(IMAGE_MEGAPIXELS)
+        // CameraKitView keeps the last flash mode in a static field, so start from a known state.
+        setFlash(CameraKit.FLASH_OFF)
+        setCameraListener(object : CameraKitView.CameraListener {
+            override fun onOpened() = refreshCameraSupport()
+            override fun onClosed() {
+                flashAvailable = false
+                extensions = emptyList()
+                focused = false
+            }
+        })
+        setPreviewListener(object : CameraKitView.PreviewListener {
+            // Camera attributes are guaranteed to be set once the preview runs.
+            override fun onStart() = refreshCameraSupport()
+            override fun onStop() {
+                focused = false
+            }
+        })
+        setFocusListener { locked -> focused = locked }
+    }
+
+    fun toggleFlash() {
+        if (!flashAvailable) return
+        setFlashOn(!flashOn)
+    }
+
+    /**
+     * Takes photos with [extension], or with the regular session for null. It is a request: a camera that does not
+     * support it keeps using the regular session. Extension captures (Night especially) can take several seconds.
+     */
+    fun selectExtension(extension: CameraExtension?) {
+        selectedExtension = extension
+        view.setExtension(extension)
+    }
+
+    fun flip() {
+        // The other camera may have no flash; flash support is re-read once it has opened.
+        setFlashOn(false)
+        flashAvailable = false
+        focused = false
+        view.toggleFacing()
+    }
+
+    /** Takes a picture and returns its JPEG bytes, or null if the camera never delivered one. */
+    suspend fun capture(): ByteArray? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
+        suspendCancellableCoroutine<ByteArray> { continuation ->
+            view.captureImage { _, jpeg ->
+                if (continuation.isActive) continuation.resume(jpeg)
+            }
+        }
+    }
+
+    private fun setFlashOn(on: Boolean) {
+        flashOn = on
+        view.setFlash(if (on) CameraKit.FLASH_ON else CameraKit.FLASH_OFF)
+    }
+
+    private fun refreshCameraSupport() {
+        refreshFlashSupport()
+        extensions = view.supportedExtensions.toList()
+    }
+
+    private fun refreshFlashSupport() {
+        // CameraKitView.hasFlash() is true for any open camera, even when the list of flash modes is empty,
+        // so ask for the modes themselves. The Camera2 backend can only fire the flash as FLASH_ON.
+        val modes = view.supportedFlashTypes
+        flashAvailable = modes != null && modes.contains(CameraFlash.ON)
+        if (!flashAvailable && flashOn) setFlashOn(false)
+    }
+}

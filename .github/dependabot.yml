@@ -1,0 +1,34 @@
+version: 2
+
+# Keeps every version in the repository current by opening pull requests. The "Dependabot auto-merge"
+# workflow merges minor and patch updates once CI passes; major updates wait for a human.
+updates:
+  - package-ecosystem: gradle
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      kotlin:
+        patterns:
+          - "org.jetbrains.kotlin*"
+      android-gradle-plugin:
+        patterns:
+          - "com.android.*"
+      compose:
+        patterns:
+          - "androidx.compose*"
+      testing:
+        patterns:
+          - "junit*"
+          - "org.robolectric*"
+          - "org.mockito*"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"

@@ -5,6 +5,8 @@ import android.content.Context.CAMERA_SERVICE
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
+import android.hardware.camera2.params.ExtensionSessionConfiguration
+import android.hardware.camera2.params.OutputConfiguration
 import android.media.ImageReader
 import androidx.annotation.RequiresApi
 import android.util.Log
@@ -14,9 +16,11 @@ import com.camerakit.api.CameraAttributes
 import com.camerakit.api.CameraEvents
 import com.camerakit.api.CameraHandler
 import com.camerakit.api.camera2.ext.*
+import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
+import java.util.concurrent.Executor
 
 @RequiresApi(21)
 @SuppressWarnings("MissingPermission")
@@ -30,6 +34,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     private var cameraDevice: CameraDevice? = null
     private var cameraAttributes: CameraAttributes? = null
+    private var cameraCharacteristics: CameraCharacteristics? = null
 
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
@@ -41,18 +46,49 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var previewStarted = false
     private var cameraFacing: CameraFacing = CameraFacing.BACK
     private var waitingFrames: Int = 0
+    private var focusLocked = false
+
+    private var requestedPreviewSize: CameraSize? = null
+    private var requestedPhotoSize: CameraSize? = null
+
+    // Camera extensions. `requestedExtension` is what the app asked for; an extension session is only built when the
+    // open camera advertises it and its sizes fit the viewfinder. In every other case the regular session above runs.
+    private var requestedExtension: CameraExtension? = null
+    private var extensionCharacteristics: CameraExtensionCharacteristics? = null
+
+    @Volatile
+    private var extensionSession: CameraExtensionSession? = null
+
+    @Volatile
+    private var extensionImageReader: ImageReader? = null
+
+    // The request keys the active extension session accepts. Extension sessions reject keys outside this set.
+    private var extensionRequestKeys: Set<CaptureRequest.Key<*>> = emptySet()
+
+    // Bumped whenever a preview session starts or is torn down, so a late callback of an old session can tell.
+    @Volatile
+    private var sessionGeneration = 0
+
+    private val cameraExecutor = Executor { command -> cameraHandler.post(command) }
 
     @Synchronized
     override fun open(facing: CameraFacing) {
         cameraFacing = facing
         val cameraId = cameraManager.getCameraId(facing) ?: throw RuntimeException()
         val cameraCharacteristics = cameraManager.getCameraCharacteristics(cameraId)
+        // Extensions are optional: a camera without any, or an OEM extension service that does not answer, just
+        // leaves this empty and the regular session is used.
+        val extensionCharacteristics = cameraManager.getExtensionCharacteristicsOrNull(cameraId)
+        val extensions: Array<CameraExtension> =
+                extensionCharacteristics?.getUsableExtensions() ?: emptyArray<CameraExtension>()
         cameraManager.whenDeviceAvailable(cameraId, cameraHandler) {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(cameraDevice: CameraDevice) {
-                    val cameraAttributes = Attributes(cameraCharacteristics, facing)
+                    val cameraAttributes = Attributes(cameraCharacteristics, facing, extensions)
                     this@Camera2.cameraDevice = cameraDevice
                     this@Camera2.cameraAttributes = cameraAttributes
+                    this@Camera2.cameraCharacteristics = cameraCharacteristics
+                    this@Camera2.extensionCharacteristics = extensionCharacteristics
                     onCameraOpened(cameraAttributes)
                 }
 
@@ -60,6 +96,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     cameraDevice.close()
                     this@Camera2.cameraDevice = null
                     this@Camera2.captureSession = null
+                    this@Camera2.extensionSession = null
                     onCameraClosed()
                 }
 
@@ -67,6 +104,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     cameraDevice.close()
                     this@Camera2.cameraDevice = null
                     this@Camera2.captureSession = null
+                    this@Camera2.extensionSession = null
                 }
             }, cameraHandler)
         }
@@ -74,14 +112,19 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     @Synchronized
     override fun release() {
+        sessionGeneration++
+        closeExtensionSession()
         cameraDevice?.close()
         cameraDevice = null
         captureSession?.close()
         captureSession = null
         cameraAttributes = null
+        cameraCharacteristics = null
+        extensionCharacteristics = null
         imageReader?.close()
         imageReader = null
         previewStarted = false
+        focusLocked = false
         onCameraClosed()
     }
 
@@ -91,6 +134,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     @Synchronized
     override fun setPreviewSize(size: CameraSize) {
+        requestedPreviewSize = size
     }
 
     @Synchronized
@@ -99,27 +143,179 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val imageReader = imageReader
         if (cameraDevice != null && imageReader != null) {
             val surface = Surface(surfaceTexture)
-            cameraDevice.getCaptureSession(surface, imageReader, cameraHandler) { captureSession ->
+            val extension = requestedExtension
+            if (extension != null &&
+                    startExtensionPreview(cameraDevice, surfaceTexture, surface, extension)) {
+                return
+            }
 
-                if(captureSession != null) {
-                    this.captureSession = captureSession
+            startRegularPreview(cameraDevice, surface, imageReader)
+        }
+    }
+
+    private fun startRegularPreview(cameraDevice: CameraDevice, surface: Surface, imageReader: ImageReader) {
+        sessionGeneration++
+        cameraDevice.getCaptureSession(surface, imageReader, cameraHandler) { captureSession ->
+
+            if(captureSession != null) {
+                this.captureSession = captureSession
+            }
+            
+            if (captureSession != null) {
+                val previewRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                previewRequestBuilder.addTarget(surface)
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+
+                captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
+                this.previewRequestBuilder = previewRequestBuilder
+            }
+        }
+    }
+
+    /**
+     * Starts a preview with an extension session. This is its own code path: the session is configured through
+     * [CameraDevice.createExtensionSession] with its own JPEG reader, only keys the extension advertises are set on
+     * its requests, and there is no AF-lock / pre-capture state machine (the extension runs its own pipeline).
+     *
+     * Returns false, having changed nothing, when the extension cannot be used so the caller starts the regular
+     * session instead. Returns true once configuration has begun; it finishes asynchronously, and if it fails the
+     * regular session is started from [fallBackToRegularPreview].
+     */
+    private fun startExtensionPreview(cameraDevice: CameraDevice,
+                                      surfaceTexture: SurfaceTexture,
+                                      surface: Surface,
+                                      extension: CameraExtension): Boolean {
+        val characteristics = extensionCharacteristics ?: return false
+        val previewTarget = requestedPreviewSize ?: return false
+        val photoTarget = requestedPhotoSize ?: return false
+        if (cameraAttributes?.extensions?.contains(extension) != true) return false
+
+        val platformId = extension.toPlatformId()
+        val plan = planExtensionSession(characteristics, platformId, previewTarget, photoTarget) ?: return false
+        val previewSize = plan.previewSize
+        val photoSize = plan.photoSize
+        val requestKeys = plan.requestKeys
+        val generation = ++sessionGeneration
+        val reader = ImageReader.newInstance(photoSize.width, photoSize.height, ImageFormat.JPEG, 2)
+        reader.setOnImageAvailableListener({ deliverExtensionPhoto(it) }, cameraHandler)
+
+        val stateCallback = object : CameraExtensionSession.StateCallback() {
+            override fun onConfigured(session: CameraExtensionSession) {
+                if (generation != sessionGeneration) {
+                    // The preview was stopped (or the camera released) while the session was being configured.
+                    closeQuietly(session)
+                    return
                 }
-                
-                if (captureSession != null) {
-                    val previewRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                    previewRequestBuilder.addTarget(surface)
-                    previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                    previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
 
-                    captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
-                    this.previewRequestBuilder = previewRequestBuilder
+                extensionSession = session
+                try {
+                    val previewBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                    previewBuilder.addTarget(surface)
+                    previewBuilder.setIfSupported(requestKeys, CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    session.setRepeatingRequest(previewBuilder.build(), cameraExecutor, extensionCaptureCallback)
+                } catch (e: Exception) {
+                    extensionSession = null
+                    extensionImageReader = null
+                    closeQuietly(session)
+                    fallBackToRegularPreview(cameraDevice, surfaceTexture, surface, generation)
                 }
             }
+
+            override fun onConfigureFailed(session: CameraExtensionSession) {
+                reader.close()
+                fallBackToRegularPreview(cameraDevice, surfaceTexture, surface, generation)
+            }
+
+            override fun onClosed(session: CameraExtensionSession) {
+                reader.close()
+                if (extensionSession === session) {
+                    extensionSession = null
+                    extensionImageReader = null
+                }
+            }
+        }
+
+        // The viewfinder buffers must match one of the sizes the extension offers.
+        surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
+        extensionRequestKeys = requestKeys
+        extensionImageReader = reader
+        try {
+            cameraDevice.createExtensionSession(ExtensionSessionConfiguration(
+                    platformId,
+                    listOf(OutputConfiguration(surface), OutputConfiguration(reader.surface)),
+                    cameraExecutor,
+                    stateCallback))
+        } catch (e: Exception) {
+            reader.close()
+            extensionImageReader = null
+            surfaceTexture.setDefaultBufferSize(previewTarget.width, previewTarget.height)
+            return false
+        }
+
+        return true
+    }
+
+    private class ExtensionPlan(val previewSize: CameraSize,
+                                val photoSize: CameraSize,
+                                val requestKeys: Set<CaptureRequest.Key<*>>)
+
+    /** The sizes and request keys for an extension session, or null if the extension cannot be used here. */
+    private fun planExtensionSession(characteristics: CameraExtensionCharacteristics,
+                                     platformId: Int,
+                                     previewTarget: CameraSize,
+                                     photoTarget: CameraSize): ExtensionPlan? {
+        return try {
+            val sizes = pickExtensionSizes(
+                    characteristics.getExtensionPreviewSizes(platformId),
+                    characteristics.getExtensionPhotoSizes(platformId),
+                    previewTarget,
+                    photoTarget) ?: return null
+            ExtensionPlan(sizes.first, sizes.second, characteristics.getExtensionRequestKeys(platformId))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Restarts the preview with the regular session after an extension session failed to start. */
+    private fun fallBackToRegularPreview(cameraDevice: CameraDevice,
+                                         surfaceTexture: SurfaceTexture,
+                                         surface: Surface,
+                                         generation: Int) {
+        if (generation != sessionGeneration) return // stopped or released in the meantime
+        val imageReader = imageReader ?: return
+
+        extensionSession = null
+        extensionImageReader = null
+        requestedPreviewSize?.let { surfaceTexture.setDefaultBufferSize(it.width, it.height) }
+        try {
+            startRegularPreview(cameraDevice, surface, imageReader)
+        } catch (e: Exception) {
+            Log.e("Camera2", "Could not fall back to the regular session", e)
+        }
+    }
+
+    private fun closeExtensionSession() {
+        val extensionSession = extensionSession
+        this.extensionSession = null
+        this.extensionImageReader = null
+        if (extensionSession != null) {
+            closeQuietly(extensionSession)
+        }
+    }
+
+    private fun closeQuietly(session: CameraExtensionSession) {
+        try {
+            session.close()
+        } catch (e: Exception) {
         }
     }
 
     @Synchronized
     override fun stopPreview() {
+        sessionGeneration++
+
         val captureSession = captureSession
         this.captureSession = null
         if (captureSession != null) {
@@ -129,6 +325,17 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 captureSession.close()
             } catch (e: Exception) {
             } finally {
+                onPreviewStopped()
+            }
+        }
+
+        val extensionSession = extensionSession
+        if (extensionSession != null) {
+            try {
+                extensionSession.stopRepeating()
+            } catch (e: Exception) {
+            } finally {
+                closeExtensionSession()
                 onPreviewStopped()
             }
         }
@@ -142,14 +349,22 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     @Synchronized
     override fun setPhotoSize(size: CameraSize) {
+        requestedPhotoSize = size
         this.imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+    }
+
+    @Synchronized
+    override fun setExtension(extension: CameraExtension?) {
+        requestedExtension = extension
     }
 
     @Synchronized
     override fun capturePhoto(callback: (jpeg: ByteArray) -> Unit) {
         this.photoCallback = callback
 
-        if (cameraFacing == CameraFacing.BACK) {
+        if (extensionSession != null) {
+            captureExtensionStill()
+        } else if (cameraFacing == CameraFacing.BACK) {
             lockFocus()
         } else {
             captureStillPicture()
@@ -200,6 +415,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
+            applyStillQuality(captureBuilder)
 
             val delay = when (flash) {
                 CameraFlash.ON -> 75L
@@ -213,6 +429,67 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     }
                 }, cameraHandler)
             }, delay)
+        }
+    }
+
+    /**
+     * Still-quality keys for the regular session. Noise reduction, edge enhancement and ZSL are only set when the
+     * camera advertises them, since an unsupported value can make the HAL reject the request. Extension sessions
+     * do not take these keys (see [captureExtensionStill]).
+     */
+    private fun applyStillQuality(builder: CaptureRequest.Builder) {
+        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
+        builder.set(CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
+
+        val characteristics = cameraCharacteristics ?: return
+        if (characteristics.supportsNoiseReductionMode(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        }
+        if (characteristics.supportsEdgeMode(CaptureRequest.EDGE_MODE_HIGH_QUALITY)) {
+            builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+        }
+        if (characteristics.supportsZsl()) {
+            // ZSL answers a still with an older frame, which would not carry the flash, so it is off when flash fires.
+            builder.set(CaptureRequest.CONTROL_ENABLE_ZSL, flash != CameraFlash.ON)
+        }
+    }
+
+    /**
+     * Still capture in an extension session. The extension picks its own noise reduction, edge, HDR / night
+     * processing and focus handling, so the quality keys above are not used. Only keys the session advertises are
+     * set, and the finished JPEG arrives through [extensionImageReader] (see [deliverExtensionPhoto]).
+     */
+    private fun captureExtensionStill() {
+        val session = extensionSession ?: return
+        val cameraDevice = cameraDevice ?: return
+        val reader = extensionImageReader ?: return
+        val keys = extensionRequestKeys
+        try {
+            val builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            builder.addTarget(reader.surface)
+            builder.setIfSupported(keys, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            builder.setIfSupported(keys, CaptureRequest.FLASH_MODE, when (flash) {
+                CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
+                else -> CaptureRequest.FLASH_MODE_OFF
+            })
+            builder.setIfSupported(keys, CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
+            session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
+        } catch (e: Exception) {
+            Log.e("Camera2", "Extension still capture failed", e)
+        }
+    }
+
+    private fun deliverExtensionPhoto(reader: ImageReader) {
+        val image = reader.acquireNextImage() ?: return
+        try {
+            val buffer = image.planes[0].buffer
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            val callback = photoCallback
+            photoCallback = null
+            callback?.invoke(bytes)
+        } finally {
+            image.close()
         }
     }
 
@@ -231,9 +508,21 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     private var captureState: Int = STATE_PREVIEW
 
+    /** Reports autofocus transitions: "focused" is a passive (continuous AF) or locked focus. */
+    private fun reportFocus(result: CaptureResult) {
+        val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+        val focused = afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+        if (focused != focusLocked) {
+            focusLocked = focused
+            onFocusChanged(focused)
+        }
+    }
+
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
 
         private fun process(result: CaptureResult) {
+            reportFocus(result)
             when (captureState) {
                 STATE_PREVIEW -> {
                     val image = imageReader?.acquireLatestImage()
@@ -292,16 +581,36 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     }
 
+    /** Callback for the extension session's preview and still requests. */
+    private val extensionCaptureCallback = object : CameraExtensionSession.ExtensionCaptureCallback() {
+
+        override fun onCaptureStarted(session: CameraExtensionSession, request: CaptureRequest, timestamp: Long) {
+            if (!previewStarted) {
+                previewStarted = true
+                onPreviewStarted()
+            }
+        }
+
+        override fun onCaptureResultAvailable(session: CameraExtensionSession, request: CaptureRequest, result: TotalCaptureResult) {
+            reportFocus(result)
+        }
+
+    }
+
     companion object {
         private const val STATE_PREVIEW = 0
         private const val STATE_WAITING_LOCK = 1
         private const val STATE_WAITING_PRECAPTURE = 2
         private const val STATE_WAITING_NON_PRECAPTURE = 3
         private const val STATE_PICTURE_TAKEN = 4
+
+        /** JPEG_QUALITY for still captures. Camera HALs usually default to 90-95; 100 trades file size for fidelity. */
+        private const val STILL_JPEG_QUALITY: Byte = 100
     }
 
     private class Attributes(cameraCharacteristics: CameraCharacteristics,
-                             cameraFacing: CameraFacing) : CameraAttributes {
+                             cameraFacing: CameraFacing,
+                             cameraExtensions: Array<CameraExtension>) : CameraAttributes {
 
         override val facing: CameraFacing = cameraFacing
 
@@ -312,6 +621,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override val photoSizes: Array<CameraSize> = cameraCharacteristics.getPhotoSizes()
 
         override val flashes: Array<CameraFlash> = cameraCharacteristics.getFlashes()
+
+        override val extensions: Array<CameraExtension> = cameraExtensions
 
     }
 

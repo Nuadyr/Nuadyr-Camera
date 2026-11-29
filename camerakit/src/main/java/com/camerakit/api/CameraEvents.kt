@@ -10,4 +10,7 @@ interface CameraEvents {
     fun onPreviewStopped()
     fun onPreviewError()
 
+    /** Autofocus locked on (true) or is searching / has no focus (false). Camera2 only. */
+    fun onFocusChanged(focused: Boolean)
+
 }

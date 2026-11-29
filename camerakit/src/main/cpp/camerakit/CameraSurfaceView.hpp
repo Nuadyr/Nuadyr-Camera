@@ -7,7 +7,7 @@
 #include <android/log.h>
 
 #include <stdlib.h>
-#include <memory.h>
+#include <string.h>
 
 #define  LOG_TAG "CameraSurfaceView"
 #define  LOG_DEBUG(...)  __android_log_print(ANDROID_LOG_DEBUG,LOG_TAG,__VA_ARGS__)

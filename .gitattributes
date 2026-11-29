@@ -1,0 +1,10 @@
+* text=auto
+
+# Wrapper scripts must keep their line endings or they stop working on the other platform.
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+
+*.jar binary
+*.png binary
+*.a binary

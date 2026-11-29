@@ -1,6 +1,7 @@
 package com.camerakit.api
 
 import android.graphics.SurfaceTexture
+import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
@@ -44,6 +45,11 @@ class ManagedCameraApi(private val delegate: CameraApi) : CameraApi by delegate 
     @Synchronized
     override fun setPhotoSize(size: CameraSize) {
         cameraHandler.run { delegate.setPhotoSize(size) }
+    }
+
+    @Synchronized
+    override fun setExtension(extension: CameraExtension?) {
+        cameraHandler.run { delegate.setExtension(extension) }
     }
 
     @Synchronized

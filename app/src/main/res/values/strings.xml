@@ -1,22 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">CameraKit</string>
-    <string name="url_github">https://github.com/wonderkiln/camerakit-android</string>
-    <string name="url_website">http://camerakit.website</string>
+    <string name="app_name">Nuadyr Camera</string>
 
-    <string name="about_dialog_title">About</string>
-    <string name="about_dialog_message">CameraKit is open source software distributed under the MIT license.\n\nFor more details visit www.camerakit.website/.</string>
+    <string name="flip">Flip</string>
+    <string name="flip_description">Switch between front and rear camera</string>
+    <string name="flash_off">Flash off</string>
+    <string name="flash_on">Flash on</string>
+    <string name="flash_description">Flash</string>
+    <string name="shutter">Take photo</string>
 
-    <string name="drawer_open">Open Drawer</string>
-    <string name="drawer_close">Close Drawer</string>
+    <string name="photo_saved">Saved to Pictures/Nuadyr Camera</string>
+    <string name="photo_failed">Couldn\'t save the photo</string>
 
-    <string-array name="photo_resolutions">
-        <item>highest</item>
-        <item>lowest</item>
-        <item>max480p</item>
-        <item>max720p</item>
-        <item>max1080p</item>
-        <item>max1440p</item>
-        <item>max2160p</item>
-        <item>max4320p</item>
-    </string-array>
+    <string name="permission_needed">Camera access is needed to take photos.</string>
+    <string name="permission_allow">Allow camera</string>
+    <string name="permission_settings">Open app settings</string>
 </resources>

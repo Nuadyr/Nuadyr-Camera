@@ -9,12 +9,14 @@ import android.content.res.TypedArray;
 import android.os.Build;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.RestrictTo.Scope;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.ViewGroup;
 
+import com.camerakit.type.CameraExtension;
 import com.camerakit.type.CameraFacing;
 import com.camerakit.type.CameraFlash;
 import com.camerakit.type.CameraSize;
@@ -162,6 +164,21 @@ public class CameraKitView extends GestureLayout {
     /**
      *
      */
+    public interface FocusListener {
+
+        /**
+         * Called on the main thread when autofocus locks on or loses focus. Only reported by the
+         * Camera2 backend; a fixed-focus camera never reports focus.
+         *
+         * @param focused true while the camera is focused.
+         */
+        void onFocusChanged(boolean focused);
+
+    }
+
+    /**
+     *
+     */
     public interface PermissionsListener {
 
         void onPermissionsSuccess();
@@ -220,6 +237,7 @@ public class CameraKitView extends GestureLayout {
     private GestureListener mGestureListener;
     private CameraListener mCameraListener;
     private PreviewListener mPreviewListener;
+    private FocusListener mFocusListener;
     private ErrorListener mErrorListener;
     private PermissionsListener mPermissionsListener;
 
@@ -289,6 +307,20 @@ public class CameraKitView extends GestureLayout {
                         @Override
                         public void run() {
                             mCameraListener.onClosed();
+                        }
+                    });
+                }
+            }
+
+            @Override
+            public void onFocusChanged(final boolean focused) {
+                if (mFocusListener != null) {
+                    post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (mFocusListener != null) {
+                                mFocusListener.onFocusChanged(focused);
+                            }
                         }
                     });
                 }
@@ -747,6 +779,32 @@ public class CameraKitView extends GestureLayout {
     }
 
     /**
+     * Get the camera extensions (Auto, HDR, Night, ...) the open camera supports. Camera2 only.
+     * @return the supported extensions; empty before the camera has opened or when it has none
+     */
+    @NonNull
+    public CameraExtension[] getSupportedExtensions() {
+        return mCameraPreview.getSupportedExtensions();
+    }
+
+    /**
+     * Select the extension photos are taken with, or null for the regular session. The preview restarts to apply
+     * it. A camera that does not support the extension keeps using the regular session.
+     * @param extension one of {@link #getSupportedExtensions()}, or null
+     */
+    public void setExtension(@Nullable CameraExtension extension) {
+        mCameraPreview.setExtension(extension);
+    }
+
+    /**
+     * @return the extension requested with {@link #setExtension(CameraExtension)}, or null
+     */
+    @Nullable
+    public CameraExtension getExtension() {
+        return mCameraPreview.getExtension();
+    }
+
+    /**
      * @param focus one of {@link CameraKit.Focus}'s constants.
      * @see CameraKit#FOCUS_OFF
      * @see CameraKit#FOCUS_AUTO
@@ -939,6 +997,13 @@ public class CameraKitView extends GestureLayout {
      */
     public void setPreviewListener(PreviewListener previewListener) {
         mPreviewListener = previewListener;
+    }
+
+    /**
+     * @param focusListener notified when autofocus locks on or loses focus.
+     */
+    public void setFocusListener(FocusListener focusListener) {
+        mFocusListener = focusListener;
     }
 
     /**

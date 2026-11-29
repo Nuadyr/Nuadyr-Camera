@@ -1,6 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
+    <!-- Read by com.camerakit.CameraKitView (R.styleable.CameraKitView*). Added to this fork: the snapshot only
+         declared the legacy "CameraView" styleable below, so CameraKitView.java did not compile. Values mirror
+         the CameraKit.FACING_* / FLASH_* / FOCUS_* and CameraKitView.PERMISSION_* constants. -->
+    <declare-styleable name="CameraKitView">
+
+        <attr name="camera_facing" format="enum">
+            <enum name="back" value="0" />
+            <enum name="front" value="1" />
+        </attr>
+
+        <attr name="camera_flash" format="enum">
+            <enum name="off" value="0" />
+            <enum name="on" value="1" />
+            <enum name="auto" value="2" />
+            <enum name="torch" value="3" />
+        </attr>
+
+        <attr name="camera_focus" format="enum">
+            <enum name="off" value="0" />
+            <enum name="auto" value="1" />
+            <enum name="continuous" value="2" />
+        </attr>
+
+        <attr name="camera_zoomFactor" format="float" />
+
+        <attr name="camera_permissions" format="flags">
+            <flag name="camera" value="1" />
+            <flag name="microphone" value="2" />
+            <flag name="storage" value="4" />
+            <flag name="location" value="8" />
+        </attr>
+
+        <attr name="camera_imageMegaPixels" format="float" />
+
+        <attr name="camera_imageJpegQuality" format="integer" />
+
+        <attr name="camera_aspectRatio" format="float" />
+
+        <attr name="android:adjustViewBounds" />
+
+    </declare-styleable>
+
     <declare-styleable name="CameraView">
 
         <attr name="ckFacing" format="enum">
