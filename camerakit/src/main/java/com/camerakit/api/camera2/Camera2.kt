@@ -52,6 +52,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var requestedPreviewSize: CameraSize? = null
     private var requestedPhotoSize: CameraSize? = null
 
+    // Exposure compensation index (EV = index * step) the app asked for. It is kept across preview restarts and
+    // clamped to the open camera's range whenever it is applied, so it can be set before the camera has opened.
+    private var exposureCompensation = 0
+
     // Camera extensions. `requestedExtension` is what the app asked for; an extension session is only built when the
     // open camera advertises it and its sizes fit the viewfinder. In every other case the regular session above runs.
     private var requestedExtension: CameraExtension? = null
@@ -65,6 +69,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     // The request keys the active extension session accepts. Extension sessions reject keys outside this set.
     private var extensionRequestKeys: Set<CaptureRequest.Key<*>> = emptySet()
+
+    // The extension preview request, kept so a changed setting (exposure compensation) can be re-sent.
+    private var extensionPreviewBuilder: CaptureRequest.Builder? = null
 
     // Bumped whenever a preview session starts or is torn down, so a late callback of an old session can tell.
     @Volatile
@@ -172,6 +179,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 applyStabilization(previewRequestBuilder)
+                applyExposureCompensation(previewRequestBuilder)
 
                 captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
                 this.previewRequestBuilder = previewRequestBuilder
@@ -220,10 +228,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     previewBuilder.addTarget(surface)
                     previewBuilder.setIfSupported(requestKeys, CaptureRequest.CONTROL_AF_MODE,
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    applyExposureCompensation(previewBuilder, requestKeys)
                     session.setRepeatingRequest(previewBuilder.build(), cameraExecutor, extensionCaptureCallback)
+                    extensionPreviewBuilder = previewBuilder
                 } catch (e: Exception) {
                     extensionSession = null
                     extensionImageReader = null
+                    extensionPreviewBuilder = null
                     closeQuietly(session)
                     fallBackToRegularPreview(cameraDevice, surfaceTexture, surface, generation)
                 }
@@ -239,6 +250,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 if (extensionSession === session) {
                     extensionSession = null
                     extensionImageReader = null
+                    extensionPreviewBuilder = null
                 }
             }
         }
@@ -294,6 +306,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         extensionSession = null
         extensionImageReader = null
+        extensionPreviewBuilder = null
         requestedPreviewSize?.let { surfaceTexture.setDefaultBufferSize(it.width, it.height) }
         try {
             startRegularPreview(cameraDevice, surface, imageReader)
@@ -306,6 +319,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val extensionSession = extensionSession
         this.extensionSession = null
         this.extensionImageReader = null
+        this.extensionPreviewBuilder = null
         if (extensionSession != null) {
             closeQuietly(extensionSession)
         }
@@ -362,6 +376,53 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun setExtension(extension: CameraExtension?) {
         requestedExtension = extension
+    }
+
+    @Synchronized
+    override fun setExposureCompensation(index: Int) {
+        exposureCompensation = index
+
+        // Re-send the running preview request so the viewfinder follows the change straight away. Later photos pick
+        // the value up when their own request is built.
+        val previewRequestBuilder = previewRequestBuilder
+        val captureSession = captureSession
+        if (previewRequestBuilder != null && captureSession != null) {
+            try {
+                applyExposureCompensation(previewRequestBuilder)
+                captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
+            } catch (e: Exception) {
+                Log.e("Camera2", "Could not apply exposure compensation", e)
+            }
+        }
+
+        val extensionSession = extensionSession
+        val extensionPreviewBuilder = extensionPreviewBuilder
+        if (extensionSession != null && extensionPreviewBuilder != null) {
+            try {
+                applyExposureCompensation(extensionPreviewBuilder, extensionRequestKeys)
+                extensionSession.setRepeatingRequest(extensionPreviewBuilder.build(), cameraExecutor, extensionCaptureCallback)
+            } catch (e: Exception) {
+                Log.e("Camera2", "Could not apply exposure compensation to the extension preview", e)
+            }
+        }
+    }
+
+    /** The requested exposure compensation index, limited to what the open camera accepts. */
+    private fun currentExposureCompensation(): Int {
+        val range = cameraAttributes?.exposureCompensationRange ?: return 0
+        return exposureCompensation.coerceIn(range.first, range.last)
+    }
+
+    /**
+     * Sets exposure compensation on [builder]. Nothing is set when the camera has no compensation range, or, for an
+     * extension session, when [supportedKeys] does not list the key (extension sessions reject keys outside it).
+     */
+    private fun applyExposureCompensation(builder: CaptureRequest.Builder,
+                                          supportedKeys: Set<CaptureRequest.Key<*>>? = null) {
+        val range = cameraAttributes?.exposureCompensationRange ?: return
+        if (range.first == range.last) return
+        if (supportedKeys != null && !supportedKeys.contains(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)) return
+        builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentExposureCompensation())
     }
 
     @Synchronized
@@ -449,6 +510,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
             applyStillQuality(captureBuilder)
+            applyExposureCompensation(captureBuilder)
 
             val delay = when (flash) {
                 CameraFlash.ON -> 75L
@@ -560,6 +622,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
             builder.setIfSupported(keys, CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
+            applyExposureCompensation(builder, keys)
             session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
         } catch (e: Exception) {
             Log.e("Camera2", "Extension still capture failed", e)
@@ -767,6 +830,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override val flashes: Array<CameraFlash> = cameraCharacteristics.getFlashes()
 
         override val extensions: Array<CameraExtension> = cameraExtensions
+
+        override val exposureCompensationRange: IntRange = cameraCharacteristics.getExposureCompensationRange()
+
+        override val exposureCompensationStep: Float = cameraCharacteristics.getExposureCompensationStep()
 
     }
 

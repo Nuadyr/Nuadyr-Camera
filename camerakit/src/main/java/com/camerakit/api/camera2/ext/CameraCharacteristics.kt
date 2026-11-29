@@ -71,3 +71,17 @@ fun CameraCharacteristics.supportsZsl(): Boolean {
 fun CameraCharacteristics.supportsMode(key: CameraCharacteristics.Key<IntArray>, mode: Int): Boolean {
     return get(key)?.contains(mode) == true
 }
+
+/** Exposure compensation indices the camera accepts; 0..0 when it reports no range. */
+@RequiresApi(21)
+fun CameraCharacteristics.getExposureCompensationRange(): IntRange {
+    val range = get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return 0..0
+    return range.lower..range.upper
+}
+
+/** EV per exposure compensation index (typically 1/3 or 1/2); 0 when the camera reports none. */
+@RequiresApi(21)
+fun CameraCharacteristics.getExposureCompensationStep(): Float {
+    val step = get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP) ?: return 0f
+    return step.toFloat()
+}
