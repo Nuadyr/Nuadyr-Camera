@@ -44,8 +44,8 @@ class LowLightDetectorTest {
     fun betweenTheThresholdsKeepsTheCurrentState() {
         val detector = LowLightDetector()
         detector.feed(6, 1600, 50_000_000L)
-        // ISO 600 is below the enter limit but above the exit limit: still dark.
-        detector.feed(30, 600, 30_000_000L)
+        // ISO 300 is below the enter limit but above the exit limit: still dark.
+        detector.feed(30, 300, 30_000_000L)
         assertTrue(detector.isLowLight)
     }
 

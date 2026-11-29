@@ -6,8 +6,8 @@ package com.camerakit.api.camera2.ext
  * the other way, and the thresholds to enter and to leave differ (hysteresis), so the settings do not flicker when
  * the light sits near the limit.
  */
-class LowLightDetector(private val enterIso: Int = 800,
-                       private val exitIso: Int = 400,
+class LowLightDetector(private val enterIso: Int = 400,
+                       private val exitIso: Int = 200,
                        private val enterExposureNs: Long = 40_000_000L, // 1/25 s
                        private val exitExposureNs: Long = 20_000_000L,  // 1/50 s
                        private val framesToSwitch: Int = 6) {

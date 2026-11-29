@@ -508,8 +508,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_TORCH
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
-            // The torch only works under the plain AE mode, not under low light boost.
-            applyLowLightBoost(previewRequestBuilder)
+            // A still is metered and taken under the plain AE mode, so the pre-capture converges under that mode too.
+            // Metering under low light boost and then shooting under plain AE would hand the still an exposure that
+            // was never settled for it (and the torch only works under the plain mode as well). unlockFocus puts the
+            // boost back for the preview.
+            previewRequestBuilder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
 
         }
@@ -668,24 +671,21 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     /**
      * Noise reduction against sharpness, automatic. Both fight each other: strong noise reduction smooths away fine
-     * detail, and strong edge enhancement sharpens the noise too.
-     *  - Bright scene (low ISO, little noise): minimal noise reduction and high quality edge enhancement keep the
-     *    most detail.
-     *  - Dark scene (see [lowLightDetector]): high quality noise reduction, and the lighter edge enhancement so it
-     *    does not bring the remaining noise back out.
-     * Each mode is only set when the camera lists it, falling back along the list.
+     * detail, and strong edge enhancement sharpens the noise too. Noise is the worse flaw in a binned 12 MP photo,
+     * and it shows in the shadows of an evenly lit scene as well, where the metered ISO stays low. So noise
+     * reduction never drops below high quality, and the automatic part is the edge enhancement:
+     *  - Bright scene (low ISO, short exposure): high quality edge enhancement for the most detail.
+     *  - Dark scene (see [lowLightDetector]): the lighter edge enhancement, so it does not bring the remaining
+     *    noise back out.
+     * Each mode is only set when the camera lists it, falling back to the nearest one it does.
      */
     private fun applyNoiseAndEdge(builder: CaptureRequest.Builder, characteristics: CameraCharacteristics) {
-        val dark = lowLightDetector.isLowLight
+        // With the automatic tuning off, stills use the fixed baseline: high quality noise reduction and edge.
+        val dark = STILL_AUTO_TUNING && lowLightDetector.isLowLight
 
-        val noiseMode = if (dark) {
-            characteristics.firstSupportedMode(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
-        } else {
-            characteristics.firstSupportedMode(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-                    CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL, CaptureRequest.NOISE_REDUCTION_MODE_FAST,
-                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-        }
+        val noiseMode = characteristics.firstSupportedMode(
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
         if (noiseMode != null) builder.set(CaptureRequest.NOISE_REDUCTION_MODE, noiseMode)
 
         val edgeMode = if (dark) {
@@ -730,7 +730,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         Log.i("Camera2", "Still: exposure=${exposureMs}ms iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} " +
                 "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)} " +
                 "nr=${result.get(CaptureResult.NOISE_REDUCTION_MODE)} edge=${result.get(CaptureResult.EDGE_MODE)} " +
-                "lowLight=${lowLightDetector.isLowLight} pixelMode=${result.get(CaptureResult.SENSOR_PIXEL_MODE)} " +
+                "lowLight=${lowLightDetector.isLowLight} autoTuning=$STILL_AUTO_TUNING ae=${result.get(CaptureResult.CONTROL_AE_MODE)} pixelMode=${result.get(CaptureResult.SENSOR_PIXEL_MODE)} " +
                 "af=${result.get(CaptureResult.CONTROL_AF_STATE)} focus=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}")
     }
 
@@ -948,6 +948,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         /** JPEG_QUALITY for still captures. Camera HALs usually default to 90-95; 100 trades file size for fidelity. */
         private const val STILL_JPEG_QUALITY: Byte = 100
+
+        /**
+         * Automatic edge tuning for stills (see applyNoiseAndEdge). Switch off to shoot with the fixed baseline (high
+         * quality noise reduction and edge in every scene) when comparing photos from two builds.
+         */
+        private const val STILL_AUTO_TUNING = true
 
         /** Zero shutter lag trades photo quality for speed (see applyStillQuality). Leave off for the sharpest stills. */
         private const val STILL_USE_ZSL = false
