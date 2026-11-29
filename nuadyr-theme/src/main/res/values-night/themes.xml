@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <style name="Theme.Nuadyr" parent="android:Theme.Material.NoActionBar">
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Theme.Nuadyr is the library's public style name; every other resource carries the nuadyr_ prefix. -->
+    <style name="Theme.Nuadyr" tools:ignore="ResourceName" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/nuadyr_window_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
