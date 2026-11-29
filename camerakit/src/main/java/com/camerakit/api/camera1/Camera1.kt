@@ -118,6 +118,18 @@ class Camera1(eventsDelegate: CameraEvents) :
         }
     }
 
+    @Synchronized
+    override fun setExposureCompensation(index: Int) {
+        val camera = camera ?: return
+        val parameters = camera.parameters
+        parameters.exposureCompensation = index.coerceIn(parameters.minExposureCompensation, parameters.maxExposureCompensation)
+        try {
+            camera.parameters = parameters
+        } catch (e: Exception) {
+            // ignore failures for minor parameters like this for now
+        }
+    }
+
     // Camera1 has no extension sessions; the regular session is always used.
     @Synchronized
     override fun setExtension(extension: CameraExtension?) {
@@ -164,6 +176,11 @@ class Camera1(eventsDelegate: CameraEvents) :
         override val flashes: Array<CameraFlash> = cameraParameters.getFlashes()
 
         override val extensions: Array<CameraExtension> = emptyArray()
+
+        override val exposureCompensationRange: IntRange =
+                cameraParameters.minExposureCompensation..cameraParameters.maxExposureCompensation
+
+        override val exposureCompensationStep: Float = cameraParameters.exposureCompensationStep
     }
 
 }

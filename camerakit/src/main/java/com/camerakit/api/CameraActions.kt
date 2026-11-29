@@ -25,6 +25,12 @@ interface CameraActions {
      */
     fun setExtension(extension: CameraExtension?)
 
+    /**
+     * Sets exposure compensation as an index in [CameraAttributes.exposureCompensationRange] (EV = index * step). It
+     * applies to the running preview and to later photos, and is clamped to the open camera's range.
+     */
+    fun setExposureCompensation(index: Int)
+
     fun capturePhoto(callback: (jpeg: ByteArray) -> Unit)
 
 

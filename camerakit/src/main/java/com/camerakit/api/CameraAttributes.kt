@@ -19,4 +19,10 @@ interface CameraAttributes {
      */
     val extensions: Array<CameraExtension>
 
+    /** Exposure compensation indices the camera accepts; 0..0 when it has none. */
+    val exposureCompensationRange: IntRange
+
+    /** EV per index step (typically 1/3 or 1/2); 0 when exposure compensation is unsupported. */
+    val exposureCompensationStep: Float
+
 }

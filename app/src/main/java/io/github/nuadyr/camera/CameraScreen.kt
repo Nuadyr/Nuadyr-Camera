@@ -40,6 +40,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +68,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -79,6 +82,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private const val NOTICE_MILLIS = 2_500L
 
@@ -90,6 +94,8 @@ private const val SCREEN_FLASH_LEAD_MILLIS = 400L
 private const val NO_COUNTDOWN = 0
 
 private const val BAR_SCRIM_ALPHA = 0.4f
+
+private const val EV_TRACK_ALPHA = 0.3f
 
 /** Autofocus can flip between focused and searching quickly; wait this long before bringing the controls back. */
 private const val CONTROLS_RETURN_DELAY_MILLIS = 400L
@@ -249,7 +255,10 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
 
         Column(modifier = Modifier.align(Alignment.BottomCenter)) {
             AnimatedVisibility(visible = !controlsHidden) {
-                OptionsBar(settings = settings)
+                Column {
+                    if (controller.evAvailable) ExposureBar(controller = controller)
+                    OptionsBar(settings = settings)
+                }
             }
             ControlBar(
                 controller = controller,
@@ -335,6 +344,43 @@ private fun ControlBar(
     }
 }
 
+/** Exposure compensation: a slider in the camera's own steps, and a button that shows the EV and resets it to 0. */
+@Composable
+private fun ExposureBar(controller: CameraController) {
+    val valueText = stringResource(R.string.ev_value, controller.evValue)
+    val resetDescription = stringResource(R.string.ev_reset_description, valueText)
+    val sliderDescription = stringResource(R.string.ev_slider_description)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = BAR_SCRIM_ALPHA))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        ControlButton(label = valueText, description = resetDescription, onClick = { controller.setExposure(0) })
+        Slider(
+            value = controller.evIndex.toFloat(),
+            onValueChange = { controller.setExposure(it.roundToInt()) },
+            valueRange = controller.evMin.toFloat()..controller.evMax.toFloat(),
+            steps = (controller.evMax - controller.evMin - 1).coerceAtLeast(0),
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = EV_TRACK_ALPHA),
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent,
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp)
+                .semantics {
+                    contentDescription = sliderDescription
+                    stateDescription = valueText
+                },
+        )
+    }
+}
+
 /** Timer, Grid, Level and Volume-key toggles. Each label states the current setting. */
 @Composable
 private fun OptionsBar(settings: CameraSettings) {
@@ -401,14 +447,12 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/** Focus indicator: white while searching, green once autofocus has locked on. Small so it never hides the subject. */
+/** Focus indicator: white while searching, green once autofocus has locked on. */
 @Composable
 private fun FocusRing(focused: Boolean, modifier: Modifier = Modifier) {
-    val color by animateColorAsState(if (focused) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA), label = "focusRing")
-    Canvas(modifier = modifier.size(FocusRingDiameter)) {
-        val stroke = IndicatorStroke.toPx()
-        // Inset by half the stroke so the outline stays inside the canvas and the ring measures exactly its diameter.
-        drawCircle(color = color, radius = (size.minDimension - stroke) / 2, center = Offset(size.width / 2, size.height / 2), style = Stroke(width = stroke))
+    val color by animateColorAsState(if (focused) FocusGreen else Color.White.copy(alpha = 0.7f), label = "focusRing")
+    Canvas(modifier = modifier.size(84.dp)) {
+        drawCircle(color = color, radius = size.minDimension / 2 - 2.dp.toPx(), center = Offset(size.width / 2, size.height / 2), style = Stroke(width = 2.dp.toPx()))
     }
 }
 

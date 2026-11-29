@@ -3,6 +3,8 @@ package io.github.nuadyr.camera
 import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.camerakit.CameraKit
@@ -59,6 +61,23 @@ class CameraController(context: Context) {
     var selectedExtension by mutableStateOf<CameraExtension?>(null)
         private set
 
+    /** Exposure compensation as an index; the EV shown to the user is [evValue]. Reset to 0 when the camera flips. */
+    var evIndex by mutableIntStateOf(0)
+        private set
+
+    var evMin by mutableIntStateOf(0)
+        private set
+
+    var evMax by mutableIntStateOf(0)
+        private set
+
+    private var evStep by mutableFloatStateOf(0f)
+
+    /** False for cameras without exposure compensation, so the slider is hidden. */
+    val evAvailable: Boolean get() = evMax > evMin && evStep > 0f
+
+    val evValue: Float get() = evIndex * evStep
+
     val view: CameraKitView = CameraKitView(context).apply {
         setImageMegaPixels(IMAGE_MEGAPIXELS)
         // CameraKitView keeps the last flash mode in a static field, so start from a known state.
@@ -102,7 +121,17 @@ class CameraController(context: Context) {
         view.setExtension(extension)
     }
 
+    fun setExposure(index: Int) {
+        val clamped = index.coerceIn(evMin, evMax)
+        if (clamped == evIndex) return
+        evIndex = clamped
+        view.setExposureCompensation(clamped)
+    }
+
     fun flip() {
+        // The other camera has its own exposure range; start it at zero.
+        evIndex = 0
+        view.setExposureCompensation(evIndex)
         // The other camera may have no flash; flash support is re-read once it has opened.
         applyFlash(false)
         flashAvailable = false
@@ -127,6 +156,11 @@ class CameraController(context: Context) {
 
     private fun refreshCameraSupport() {
         refreshFlashSupport()
+        evMin = view.minExposureCompensation
+        evMax = view.maxExposureCompensation
+        evStep = view.exposureCompensationStep
+        evIndex = evIndex.coerceIn(evMin, evMax)
+        view.setExposureCompensation(evIndex)
         extensions = view.supportedExtensions.toList()
     }
 

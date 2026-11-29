@@ -227,6 +227,7 @@ public class CameraKitView extends GestureLayout {
     private float mAspectRatio;
     private int mFacing;
     private int mFlash;
+    private int mExposureCompensation;
     private int mFocus;
     private float mZoomFactor;
     private int mSensorPreset;
@@ -462,6 +463,7 @@ public class CameraKitView extends GestureLayout {
         }
 
         setFlash(mFlash);
+        setExposureCompensation(mExposureCompensation);
         setImageMegaPixels(mImageMegaPixels);
 
         cameraFacing = getFacing() == CameraKit.FACING_BACK ? CameraFacing.BACK : CameraFacing.FRONT;
@@ -776,6 +778,35 @@ public class CameraKitView extends GestureLayout {
     @CameraKit.Flash
     public int getFlash() {
         return mFlash;
+    }
+
+    /**
+     * Set exposure compensation as an index between {@link #getMinExposureCompensation()} and
+     * {@link #getMaxExposureCompensation()}; the EV is the index times {@link #getExposureCompensationStep()}. It is
+     * clamped to the open camera's range and kept across camera restarts.
+     */
+    public void setExposureCompensation(int index) {
+        mExposureCompensation = index;
+        mCameraPreview.setExposureCompensation(index);
+    }
+
+    public int getExposureCompensation() {
+        return mExposureCompensation;
+    }
+
+    /** @return the lowest index; 0 before the camera has opened or when it has no exposure compensation */
+    public int getMinExposureCompensation() {
+        return mCameraPreview.getMinExposureCompensation();
+    }
+
+    /** @return the highest index; 0 before the camera has opened or when it has no exposure compensation */
+    public int getMaxExposureCompensation() {
+        return mCameraPreview.getMaxExposureCompensation();
+    }
+
+    /** @return EV per index step; 0 when exposure compensation is unsupported */
+    public float getExposureCompensationStep() {
+        return mCameraPreview.getExposureCompensationStep();
     }
 
     /**

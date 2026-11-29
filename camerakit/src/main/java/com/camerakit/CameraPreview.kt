@@ -174,6 +174,18 @@ class CameraPreview : FrameLayout, CameraEvents {
         return attributes?.extensions ?: emptyArray<CameraExtension>()
     }
 
+    fun setExposureCompensation(index: Int) {
+        cameraApi.setExposureCompensation(index)
+    }
+
+    /** Lowest and highest exposure compensation index of the open camera; both 0 before it opens or when unsupported. */
+    fun getMinExposureCompensation(): Int = attributes?.exposureCompensationRange?.first ?: 0
+
+    fun getMaxExposureCompensation(): Int = attributes?.exposureCompensationRange?.last ?: 0
+
+    /** EV per index step, or 0 when exposure compensation is unsupported. */
+    fun getExposureCompensationStep(): Float = attributes?.exposureCompensationStep ?: 0f
+
     fun getExtension(): CameraExtension? {
         return selectedExtension
     }

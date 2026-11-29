@@ -53,6 +53,11 @@ class ManagedCameraApi(private val delegate: CameraApi) : CameraApi by delegate 
     }
 
     @Synchronized
+    override fun setExposureCompensation(index: Int) {
+        cameraHandler.run { delegate.setExposureCompensation(index) }
+    }
+
+    @Synchronized
     override fun capturePhoto(callback: (jpeg: ByteArray) -> Unit) {
         cameraHandler.run { delegate.capturePhoto(callback) }
     }
