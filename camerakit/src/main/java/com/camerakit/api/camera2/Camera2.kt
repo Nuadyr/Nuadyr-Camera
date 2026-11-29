@@ -44,7 +44,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var photoCallback: ((jpeg: ByteArray) -> Unit)? = null
 
     private var flash: CameraFlash = CameraFlash.OFF
-    private var exposureIndex = 0
     private var previewStarted = false
     private var cameraFacing: CameraFacing = CameraFacing.BACK
     private var waitingFrames: Int = 0
@@ -63,9 +62,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     @Volatile
     private var extensionImageReader: ImageReader? = null
-
-    // The viewfinder surface of the running extension session, kept so an exposure change can re-issue its preview.
-    private var extensionPreviewSurface: Surface? = null
 
     // The request keys the active extension session accepts. Extension sessions reject keys outside this set.
     private var extensionRequestKeys: Set<CaptureRequest.Key<*>> = emptySet()
@@ -175,7 +171,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 previewRequestBuilder.addTarget(surface)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                applyExposure(previewRequestBuilder)
+                applyStabilization(previewRequestBuilder)
 
                 captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
                 this.previewRequestBuilder = previewRequestBuilder
@@ -219,13 +215,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 }
 
                 extensionSession = session
-                extensionPreviewSurface = surface
                 try {
-                    session.setRepeatingRequest(buildExtensionPreview(cameraDevice, surface, requestKeys),
-                            cameraExecutor, extensionCaptureCallback)
+                    val previewBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                    previewBuilder.addTarget(surface)
+                    previewBuilder.setIfSupported(requestKeys, CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    session.setRepeatingRequest(previewBuilder.build(), cameraExecutor, extensionCaptureCallback)
                 } catch (e: Exception) {
                     extensionSession = null
-                    extensionPreviewSurface = null
                     extensionImageReader = null
                     closeQuietly(session)
                     fallBackToRegularPreview(cameraDevice, surfaceTexture, surface, generation)
@@ -242,7 +239,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 if (extensionSession === session) {
                     extensionSession = null
                     extensionImageReader = null
-                    extensionPreviewSurface = null
                 }
             }
         }
@@ -310,7 +306,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val extensionSession = extensionSession
         this.extensionSession = null
         this.extensionImageReader = null
-        this.extensionPreviewSurface = null
         if (extensionSession != null) {
             closeQuietly(extensionSession)
         }
@@ -367,66 +362,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun setExtension(extension: CameraExtension?) {
         requestedExtension = extension
-    }
-
-    @Synchronized
-    override fun setExposureCompensation(index: Int) {
-        exposureIndex = index
-        if (!supportsExposureCompensation()) return
-
-        // The builder is always updated; the running request is only re-issued while no capture sequence is using it.
-        // (unlockFocus re-issues it after a capture.)
-        val builder = previewRequestBuilder
-        val session = captureSession
-        if (builder != null && session != null && captureState == STATE_PREVIEW) {
-            try {
-                applyExposure(builder)
-                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
-            } catch (e: Exception) {
-                Log.e("Camera2", "Could not apply exposure compensation", e)
-            }
-        } else if (builder != null) {
-            applyExposure(builder)
-        }
-        refreshExtensionPreview()
-    }
-
-    private fun supportsExposureCompensation(): Boolean =
-            cameraAttributes?.exposureCompensationRange?.let { it.last > it.first } == true
-
-    /** The requested index, clamped to what the open camera accepts. */
-    private fun appliedExposure(): Int {
-        val range = cameraAttributes?.exposureCompensationRange ?: return 0
-        return exposureIndex.coerceIn(range)
-    }
-
-    private fun applyExposure(builder: CaptureRequest.Builder) {
-        if (supportsExposureCompensation()) {
-            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, appliedExposure())
-        }
-    }
-
-    private fun buildExtensionPreview(cameraDevice: CameraDevice,
-                                      surface: Surface,
-                                      requestKeys: Set<CaptureRequest.Key<*>>): CaptureRequest {
-        val builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-        builder.addTarget(surface)
-        builder.setIfSupported(requestKeys, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-        builder.setIfSupported(requestKeys, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, appliedExposure())
-        return builder.build()
-    }
-
-    /** Re-issues the extension session's preview so a new exposure shows at once. Extensions that do not accept the key ignore it. */
-    private fun refreshExtensionPreview() {
-        val session = extensionSession ?: return
-        val device = cameraDevice ?: return
-        val surface = extensionPreviewSurface ?: return
-        try {
-            session.setRepeatingRequest(buildExtensionPreview(device, surface, extensionRequestKeys),
-                    cameraExecutor, extensionCaptureCallback)
-        } catch (e: Exception) {
-            Log.e("Camera2", "Could not apply exposure compensation to the extension preview", e)
-        }
     }
 
     @Synchronized
@@ -514,7 +449,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
             applyStillQuality(captureBuilder)
-            applyExposure(captureBuilder)
 
             val delay = when (flash) {
                 CameraFlash.ON -> 75L
@@ -525,6 +459,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 try {
                     captureSession.capture(captureBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                            logStillResult(result)
                             unlockFocus()
                         }
 
@@ -542,13 +477,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /**
-     * Still-quality keys for the regular session. Noise reduction, edge enhancement and ZSL are only set when the
-     * camera advertises them, since an unsupported value can make the HAL reject the request. Extension sessions
-     * do not take these keys (see [captureExtensionStill]).
+     * Still-quality keys for the regular session. Every processing mode is only set when the camera advertises it,
+     * since an unsupported value can make the HAL reject the request. Extension sessions do not take these keys
+     * (see [captureExtensionStill]).
      */
     private fun applyStillQuality(builder: CaptureRequest.Builder) {
         builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
         builder.set(CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
+        applyStabilization(builder)
 
         val characteristics = cameraCharacteristics ?: return
         if (characteristics.supportsNoiseReductionMode(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
@@ -557,10 +493,52 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (characteristics.supportsEdgeMode(CaptureRequest.EDGE_MODE_HIGH_QUALITY)) {
             builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
         }
+        setHighQuality(builder, characteristics, CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,
+                CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
+        setHighQuality(builder, characteristics, CameraCharacteristics.SHADING_AVAILABLE_MODES,
+                CaptureRequest.SHADING_MODE, CaptureRequest.SHADING_MODE_HIGH_QUALITY)
+        setHighQuality(builder, characteristics, CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
+                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
+        setHighQuality(builder, characteristics, CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES,
+                CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
         if (characteristics.supportsZsl()) {
-            // ZSL answers a still with an older frame, which would not carry the flash, so it is off when flash fires.
-            builder.set(CaptureRequest.CONTROL_ENABLE_ZSL, flash != CameraFlash.ON)
+            // ZSL answers a still with an older preview-pipeline frame: no full-quality noise reduction and an
+            // exposure that was never metered for the photo. It also cannot carry a flash. Quality wins here, so it
+            // stays off unless STILL_USE_ZSL is switched on.
+            builder.set(CaptureRequest.CONTROL_ENABLE_ZSL, STILL_USE_ZSL && flash != CameraFlash.ON)
         }
+    }
+
+    private fun setHighQuality(builder: CaptureRequest.Builder,
+                               characteristics: CameraCharacteristics,
+                               available: CameraCharacteristics.Key<IntArray>,
+                               key: CaptureRequest.Key<Int>,
+                               mode: Int) {
+        if (characteristics.supportsMode(available, mode)) {
+            builder.set(key, mode)
+        }
+    }
+
+    /**
+     * Optical image stabilization is off unless the app asks for it, and many phones leave it off for third-party
+     * camera apps. Without it a handheld photo in ordinary indoor light comes out smeared. Set on the preview too,
+     * so the lens is already stabilised when the shutter is pressed.
+     */
+    private fun applyStabilization(builder: CaptureRequest.Builder) {
+        val characteristics = cameraCharacteristics ?: return
+        if (characteristics.supportsMode(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)) {
+            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+        }
+    }
+
+    /** What the camera actually did for a still, to check against the saved photo's EXIF when a result looks soft. */
+    private fun logStillResult(result: TotalCaptureResult) {
+        val exposureMs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.div(1_000_000.0)
+        Log.i("Camera2", "Still: exposure=${exposureMs}ms iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} " +
+                "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)} " +
+                "nr=${result.get(CaptureResult.NOISE_REDUCTION_MODE)} edge=${result.get(CaptureResult.EDGE_MODE)} " +
+                "af=${result.get(CaptureResult.CONTROL_AF_STATE)} focus=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}")
     }
 
     /**
@@ -582,7 +560,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
             builder.setIfSupported(keys, CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
-            builder.setIfSupported(keys, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, appliedExposure())
             session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
         } catch (e: Exception) {
             Log.e("Camera2", "Extension still capture failed", e)
@@ -770,6 +747,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         /** JPEG_QUALITY for still captures. Camera HALs usually default to 90-95; 100 trades file size for fidelity. */
         private const val STILL_JPEG_QUALITY: Byte = 100
+
+        /** Zero shutter lag trades photo quality for speed (see applyStillQuality). Leave off for the sharpest stills. */
+        private const val STILL_USE_ZSL = false
     }
 
     private class Attributes(cameraCharacteristics: CameraCharacteristics,
@@ -787,10 +767,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override val flashes: Array<CameraFlash> = cameraCharacteristics.getFlashes()
 
         override val extensions: Array<CameraExtension> = cameraExtensions
-
-        override val exposureCompensationRange: IntRange = cameraCharacteristics.getExposureCompensationRange()
-
-        override val exposureCompensationStep: Float = cameraCharacteristics.getExposureCompensationStep()
 
     }
 

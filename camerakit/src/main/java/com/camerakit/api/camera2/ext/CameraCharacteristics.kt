@@ -66,16 +66,8 @@ fun CameraCharacteristics.supportsZsl(): Boolean {
     return availableCaptureRequestKeys.contains(CaptureRequest.CONTROL_ENABLE_ZSL)
 }
 
-/** The range used for cameras without exposure compensation. */
-val NO_EXPOSURE_COMPENSATION: IntRange = 0..0
-
+/** True when [mode] is one of the modes the camera lists for [key]; false when it lists none. */
 @RequiresApi(21)
-fun CameraCharacteristics.getExposureCompensationRange(): IntRange {
-    val range = get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return NO_EXPOSURE_COMPENSATION
-    return range.lower..range.upper
-}
-
-@RequiresApi(21)
-fun CameraCharacteristics.getExposureCompensationStep(): Float {
-    return get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+fun CameraCharacteristics.supportsMode(key: CameraCharacteristics.Key<IntArray>, mode: Int): Boolean {
+    return get(key)?.contains(mode) == true
 }
