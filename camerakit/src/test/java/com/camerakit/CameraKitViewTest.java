@@ -4,12 +4,15 @@ import android.content.Context;
 import android.content.res.TypedArray;
 import android.util.AttributeSet;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
+import org.mockito.MockedConstruction;
 import org.mockito.MockitoAnnotations;
 
 import static junit.framework.Assert.assertEquals;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.when;
 
 public class CameraKitViewTest {
@@ -47,10 +50,17 @@ public class CameraKitViewTest {
     private CameraKitView cameraKitView;
     private CameraKitView.Size testSize;
     private CameraKitView.PermissionsListener permissionsListener;
+    private MockedConstruction<CameraPreview> cameraPreviewConstruction;
 
     @Before
     public void setupTests() {
         MockitoAnnotations.initMocks(this);
+        // CameraKitView creates its CameraPreview in the constructor. The real one needs a device (GL surface,
+        // native library, camera service) and cannot be built in a JVM unit test, so every CameraPreview created
+        // while this test runs is a mock that reports a stopped lifecycle, like a view that was never started.
+        cameraPreviewConstruction = mockConstruction(CameraPreview.class,
+                (preview, context) -> when(preview.getLifecycleState())
+                        .thenReturn(CameraPreview.LifecycleState.STOPPED));
         when(mockContext.obtainStyledAttributes(mockAttributes, R.styleable.CameraKitView))
                 .thenReturn(mockTypedArray);
         cameraKitView = new CameraKitView(mockContext, mockAttributes);
@@ -65,6 +75,11 @@ public class CameraKitViewTest {
             public void onPermissionsFailure() {
             }
         };
+    }
+
+    @After
+    public void tearDownTests() {
+        cameraPreviewConstruction.close();
     }
 
     /**
