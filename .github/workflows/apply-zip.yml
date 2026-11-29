@@ -1,0 +1,105 @@
+name: Apply zip
+
+# Upload a zip to source/changes.zip (GitHub: Add file > Upload files) and this workflow
+# copies its contents over the repository, deletes the paths listed in its DELETE.txt,
+# commits, removes the zip and runs CI on the result.
+#
+# Zip layout: the zip root is the repository root. Optional DELETE.txt in the zip root lists
+# one path per line to delete (# starts a comment).
+#
+# .github/workflows is only touched when the repository secret WORKFLOW_PAT exists: a personal
+# access token with the "workflow" scope. GitHub does not let the built-in token change workflows.
+on:
+  push:
+    branches: [main]
+    paths:
+      - source/changes.zip
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: Path of the zip in the repository
+        default: source/changes.zip
+        required: true
+      strip_top_level:
+        description: The zip holds one wrapper folder; drop it
+        type: boolean
+        default: false
+
+concurrency:
+  group: apply-zip
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DEFAULT_ZIP: source/changes.zip
+
+jobs:
+  apply:
+    name: Unpack and commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      committed: ${{ steps.commit.outputs.committed }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # With WORKFLOW_PAT the push may include workflow files, and it also starts the normal push workflows.
+          token: ${{ secrets.WORKFLOW_PAT || github.token }}
+
+      - name: Find the zip
+        id: find
+        env:
+          ZIP_PATH: ${{ inputs.zip_path || env.DEFAULT_ZIP }}
+        run: |
+          if [ -f "$ZIP_PATH" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "zip=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No zip at $ZIP_PATH, nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Apply the zip
+        if: steps.find.outputs.found == 'true'
+        env:
+          ZIP: ${{ steps.find.outputs.zip }}
+          STRIP: ${{ inputs.strip_top_level && '1' || '0' }}
+          INCLUDE_WORKFLOWS: ${{ secrets.WORKFLOW_PAT != '' && 'true' || 'false' }}
+        run: |
+          bash scripts/apply-zip.sh "$ZIP" "$STRIP"
+          git rm -q --cached --ignore-unmatch -- "$ZIP"
+          rm -f -- "$ZIP"
+
+      - name: Commit and push
+        id: commit
+        if: steps.find.outputs.found == 'true'
+        env:
+          ZIP: ${{ steps.find.outputs.zip }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --cached --quiet; then
+            echo "committed=false" >> "$GITHUB_OUTPUT"
+            echo "The zip changed nothing." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git commit -q -m "Apply $(basename "$ZIP")"
+          git push
+          echo "committed=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # Commits pushed with the built-in token do not start other workflows, so run CI explicitly.
+  ci:
+    name: CI on the applied commit
+    needs: apply
+    if: needs.apply.outputs.committed == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.apply.outputs.sha }}
