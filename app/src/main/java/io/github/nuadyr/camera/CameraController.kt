@@ -73,6 +73,14 @@ class CameraController(context: Context) {
     var previewFailed by mutableStateOf(false)
         private set
 
+    /**
+     * True while the camera calibrates its lens stops, which only happens the first time a camera is opened on a
+     * device. The screen covers everything and ignores input until it is false, so the zoom stops the user sees are
+     * the final ones.
+     */
+    var calibrating by mutableStateOf(false)
+        private set
+
     /** True while autofocus is locked on (the focus ring is green). False for fixed-focus cameras. */
     var focused by mutableStateOf(false)
         private set
@@ -127,6 +135,9 @@ class CameraController(context: Context) {
         setCameraListener(object : CameraKitView.CameraListener {
             override fun onOpened() = refreshCameraSupport()
             override fun onZoomStopsChanged() = refreshZoomStops()
+            override fun onCalibrationChanged(active: Boolean) {
+                calibrating = active
+            }
             override fun onClosed() {
                 flashAvailable = false
                 extensions = emptyList()
@@ -201,7 +212,7 @@ class CameraController(context: Context) {
 
     fun flip() {
         // The button is disabled while loading; this also drops a second tap that lands before it redraws.
-        if (previewLoading) return
+        if (previewLoading || calibrating) return
         // The other camera has its own exposure range; start it at zero.
         evIndex = 0
         view.setExposureCompensation(evIndex)

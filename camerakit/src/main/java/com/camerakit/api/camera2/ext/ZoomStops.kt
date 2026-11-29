@@ -18,7 +18,7 @@ import kotlin.math.roundToInt
  * Camera2 does not publish the ratio at which the camera switches lens, so a stop is the focal length of its lens
  * divided by that of the main lens, rounded to [RATIO_STEP]. The widest lens is exact: when the range starts below 1x
  * that bound is the ultrawide by definition. The telephoto estimate can sit a step below the real switch, so
- * [TelephotoCalibration] finds the real one at run time.
+ * [LensCalibration] finds the real one at run time.
  *
  * @param ratios ascending, distinct, first one is the widest lens
  * @param physicalIds the physical camera behind each ratio, same order; null entries when unknown

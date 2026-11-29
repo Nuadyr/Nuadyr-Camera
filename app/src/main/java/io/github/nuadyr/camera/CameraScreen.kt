@@ -200,7 +200,7 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
     val takePhoto: () -> Unit = {
         if (secondsLeft != NO_COUNTDOWN) {
             shotJob?.cancel()
-        } else if (!busy) {
+        } else if (!busy && !controller.calibrating) {
             busy = true
             shotJob = scope.launch {
                 try {
@@ -304,6 +304,22 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                 controller = controller,
                 busy = busy && secondsLeft == NO_COUNTDOWN,
                 onShutter = takePhoto,
+            )
+        }
+
+        // First launch on a device: the lens stops are calibrated. Everything is covered and no touch gets through
+        // until they are final.
+        if (controller.calibrating) {
+            LoadingCover(
+                visible = true,
+                failed = false,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                        }
+                    },
             )
         }
     }

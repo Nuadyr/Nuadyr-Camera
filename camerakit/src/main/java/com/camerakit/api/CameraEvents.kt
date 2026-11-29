@@ -16,4 +16,7 @@ interface CameraEvents {
     /** The zoom stops were corrected after the camera opened (telephoto calibration). Camera2 only. */
     fun onZoomStopsChanged(ratios: FloatArray) {}
 
+    /** True while the lens stops are being calibrated after the camera opened, false once they are final. */
+    fun onCalibrationChanged(active: Boolean) {}
+
 }

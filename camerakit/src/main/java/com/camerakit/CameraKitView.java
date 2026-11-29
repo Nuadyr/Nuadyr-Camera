@@ -100,6 +100,13 @@ public class CameraKitView extends GestureLayout {
         default void onZoomStopsChanged() {
         }
 
+        /**
+         * True while the lens stops are calibrated right after the camera opened (the first launch on a device);
+         * the zoom stops are final once it is false again.
+         */
+        default void onCalibrationChanged(boolean active) {
+        }
+
     }
 
     /**
@@ -333,6 +340,18 @@ public class CameraKitView extends GestureLayout {
                         }
                     });
                 }
+            }
+
+            @Override
+            public void onCalibrationChanged(final boolean active) {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mCameraListener != null) {
+                            mCameraListener.onCalibrationChanged(active);
+                        }
+                    }
+                });
             }
 
             @Override

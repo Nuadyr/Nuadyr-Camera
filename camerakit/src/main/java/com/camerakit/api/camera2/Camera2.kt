@@ -106,14 +106,18 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // The physical lens that last reported itself active; only used to log a lens change.
     private var lastActivePhysicalId: String? = null
 
-    // Telephoto calibration (see TelephotoCalibration). The switch ratio of the telephoto is searched for once, the
-    // first time the telephoto stop is used, and then remembered per camera and lens in [calibrationPrefs].
+    // Lens calibration (see LensCalibration). The first time a camera is opened on a device, every lens stop is
+    // checked while the first preview runs: the switch ratio of each lens is searched for and then remembered per
+    // camera and lens in [calibrationPrefs]. The app keeps its controls blocked meanwhile (onCalibrationChanged).
     private val calibrationPrefs: SharedPreferences =
             context.applicationContext.getSharedPreferences(CALIBRATION_PREFS, Context.MODE_PRIVATE)
-    private var calibrationKey: String? = null
-    private var teleCalibrated = true
-    private var calibration: TelephotoCalibration? = null
+    private var calibrationCameraId: String? = null
+    private var calibrating = false
+    private val calibrationQueue = ArrayDeque<Int>()
+    private var calibratingIndex = -1
+    private var calibration: LensCalibration? = null
     private var zoomRatioUpper = ZoomStops.MAIN_RATIO
+    private val calibrationTimeout = Runnable { finishCalibration("timed out") }
 
     // Low light still assist (see LowLightAssist). It decides when a dark shot is taken and which frame of a short
     // burst is kept; it never changes what a frame contains. The gyroscope is only listened to while a dark shot
@@ -162,7 +166,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         } else {
             ZoomStops.SINGLE
         }
-        val zoomStops = applySavedCalibration(cameraId, estimatedStops, cameraCharacteristics)
+        val zoomStops = prepareCalibration(cameraId, estimatedStops, cameraCharacteristics)
         // Extensions are optional: a camera without any, or an OEM extension service that does not answer, just
         // leaves this empty and the regular session is used. The query is timed because it asks a vendor service.
         val extensionQueryStart = SystemClock.uptimeMillis()
@@ -194,6 +198,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     this@Camera2.cameraCharacteristics = cameraCharacteristics
                     this@Camera2.extensionCharacteristics = extensionCharacteristics
                     Log.i("Camera2", "The $facing camera is open")
+                    // Before the camera is reported open, so the app blocks its controls before its first frame.
+                    onCalibrationChanged(calibrating)
+                    if (calibrating) cameraHandler.postDelayed(calibrationTimeout, CALIBRATION_TIMEOUT_MILLIS)
                     onCameraOpened(cameraAttributes)
                 }
 
@@ -239,9 +246,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         binnedStream = BinnedStream.UNKNOWN
         zoomStops = ZoomStops.SINGLE
         lastActivePhysicalId = null
+        cameraHandler.removeCallbacks(calibrationTimeout)
+        if (calibrating) onCalibrationChanged(false)
+        calibrating = false
         calibration = null
-        teleCalibrated = true
-        calibrationKey = null
+        calibrationQueue.clear()
+        calibratingIndex = -1
+        calibrationCameraId = null
         imageReader?.close()
         imageReader = null
         previewStarted = false
@@ -662,7 +673,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun setZoomStop(ratio: Float) {
         zoomRatio = ratio
-        startCalibrationIfNeeded()
         resendZoom()
     }
 
@@ -706,77 +716,120 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, requestedRatio())
     }
 
-    /** The ratio to send: the closest stop, with the telephoto stop at the calibration's current try. */
-    private fun requestedRatio(): Float {
-        val stop = zoomStops.nearest(zoomRatio)
-        val calibration = calibration
-        return if (calibration != null && stop == zoomStops.ratios.getOrNull(zoomStops.teleIndex)) calibration.candidate else stop
-    }
+    /** The ratio to send: the closest stop, or the ratio being tried while a lens is calibrated. */
+    private fun requestedRatio(): Float = calibration?.candidate ?: zoomStops.nearest(zoomRatio)
 
     /**
-     * Restores the remembered switch ratio of the telephoto, if there is one. Without it the telephoto stays at its
-     * estimate and is calibrated the first time it is used.
+     * Decides which lens stops still need calibrating for this camera. Remembered ratios are applied to the stops
+     * right away; the rest are queued and calibrated once the preview runs, before the app unblocks its controls.
+     * A lens that was tried and could not be calibrated is remembered as the negative of its estimate, so that it is
+     * not tried again at every launch (it is tried again if the estimate changes).
      */
-    private fun applySavedCalibration(cameraId: String, stops: ZoomStops, characteristics: CameraCharacteristics): ZoomStops {
+    private fun prepareCalibration(cameraId: String, stops: ZoomStops, characteristics: CameraCharacteristics): ZoomStops {
+        cameraHandler.removeCallbacks(calibrationTimeout)
         calibration = null
-        calibrationKey = null
-        teleCalibrated = true
+        calibrationQueue.clear()
+        calibratingIndex = -1
+        calibrating = false
+        calibrationCameraId = cameraId
         zoomRatioUpper = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
                 ?: ZoomStops.MAIN_RATIO
-        val teleIndex = stops.teleIndex
-        val physicalId = stops.physicalIds.getOrNull(teleIndex) ?: return stops
-        val key = "$cameraId/$physicalId"
-        calibrationKey = key
-        val saved = calibrationPrefs.getFloat(key, 0f)
-        if (saved > ZoomStops.MAIN_RATIO && saved <= zoomRatioUpper) {
-            Log.i("Camera2", "Telephoto remembered at ${saved}x (estimated ${stops.ratios[teleIndex]}x)")
-            return stops.withRatio(teleIndex, saved)
+        if (!stops.hasChoice) return stops
+
+        var result = stops
+        for (index in stops.ratios.indices) {
+            if (stops.physicalIds.getOrNull(index) == null) continue
+            val saved = calibrationPrefs.getFloat(calibrationKey(cameraId, stops, index), 0f)
+            val estimate = stops.ratios[index]
+            when {
+                saved > 0f && saved <= zoomRatioUpper -> {
+                    if (saved != estimate) Log.i("Camera2", "Lens $index remembered at ${saved}x (estimated ${estimate}x)")
+                    result = result.withRatio(index, saved)
+                }
+                saved < 0f && -saved == estimate -> Unit // tried before, the estimate stays
+                else -> calibrationQueue.add(index)
+            }
         }
-        teleCalibrated = false
-        return stops
+        calibrating = calibrationQueue.isNotEmpty()
+        return result
     }
 
-    /** Starts the search for the telephoto's switch ratio when the telephoto stop is wanted and not yet known. */
-    private fun startCalibrationIfNeeded() {
-        if (teleCalibrated || calibration != null) return
-        val teleIndex = zoomStops.teleIndex
-        val physicalId = zoomStops.physicalIds.getOrNull(teleIndex) ?: return
-        val estimate = zoomStops.ratios[teleIndex]
-        if (zoomStops.nearest(zoomRatio) != estimate) return
-        val limit = minOf(zoomRatioUpper, estimate + TelephotoCalibration.MAX_SPAN)
-        Log.i("Camera2", "Calibrating the telephoto from ${estimate}x up to ${limit}x")
-        calibration = TelephotoCalibration(estimate, physicalId, limit)
-    }
+    private fun calibrationKey(cameraId: String, stops: ZoomStops, index: Int) =
+            "$cameraId/${stops.physicalIds[index]}"
 
-    /** Feeds one preview result to the telephoto calibration, if one is running. */
+    /** Feeds one preview result to the lens calibration, if one is running. */
     private fun stepCalibration(result: CaptureResult) {
-        val calibration = calibration ?: return
+        if (!calibrating) return
+        val current = calibration
+        if (current == null) {
+            startNextCalibration()
+            return
+        }
         val active = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
         val applied = result.get(CaptureResult.CONTROL_ZOOM_RATIO)
-        when (val step = calibration.onResult(active, applied)) {
-            is TelephotoCalibration.Step.Wait -> Unit
-            is TelephotoCalibration.Step.Raise -> {
-                Log.i("Camera2", "Telephoto not active yet, trying ${step.ratio}x")
+        when (val step = current.onResult(active, applied)) {
+            is LensCalibration.Step.Wait -> Unit
+            is LensCalibration.Step.Raise -> {
+                Log.i("Camera2", "Lens $calibratingIndex not active yet, trying ${step.ratio}x")
                 resendZoom()
             }
-            is TelephotoCalibration.Step.Found -> {
-                Log.i("Camera2", "Telephoto active at ${step.ratio}x")
-                this.calibration = null
-                teleCalibrated = true
-                calibrationKey?.let { calibrationPrefs.edit().putFloat(it, step.ratio).apply() }
-                zoomStops = zoomStops.withRatio(zoomStops.teleIndex, step.ratio)
-                resendZoom()
-                onZoomStopsChanged(zoomStops.ratios.toFloatArray())
+            is LensCalibration.Step.Found -> {
+                Log.i("Camera2", "Lens $calibratingIndex active at ${step.ratio}x")
+                storeCalibration(step.ratio)
+                zoomStops = zoomStops.withRatio(calibratingIndex, step.ratio)
+                startNextCalibration()
             }
-            is TelephotoCalibration.Step.GiveUp -> {
-                // The camera does not say which lens is active, or never switched: keep the estimate. Nothing is
-                // saved, so a later session tries again.
-                Log.w("Camera2", "Telephoto calibration gave up, the estimate ${calibration.estimate}x stays")
-                this.calibration = null
-                teleCalibrated = true
-                resendZoom()
+            is LensCalibration.Step.GiveUp -> {
+                // The camera does not say which lens is active, or never switched within the limit: the estimate
+                // stays. If the camera never reports its active lens, the other lenses cannot be checked either.
+                Log.w("Camera2", "Lens $calibratingIndex could not be calibrated, ${current.estimate}x stays")
+                storeCalibration(-current.estimate)
+                startNextCalibration()
             }
         }
+    }
+
+    private fun storeCalibration(value: Float) {
+        val cameraId = calibrationCameraId ?: return
+        calibrationPrefs.edit().putFloat(calibrationKey(cameraId, zoomStops, calibratingIndex), value).apply()
+    }
+
+    /** Moves on to the next queued lens, or finishes when there is none left. */
+    private fun startNextCalibration() {
+        val index = calibrationQueue.removeFirstOrNull()
+        if (index == null) {
+            finishCalibration("done")
+            return
+        }
+        val physicalId = zoomStops.physicalIds.getOrNull(index)
+        if (physicalId == null) {
+            startNextCalibration()
+            return
+        }
+        val estimate = zoomStops.ratios[index]
+        // Lenses at or below 1x have an exact ratio: they are only checked, never moved.
+        val limit = if (estimate > ZoomStops.MAIN_RATIO) {
+            minOf(zoomRatioUpper, estimate + LensCalibration.MAX_SPAN)
+        } else {
+            estimate
+        }
+        Log.i("Camera2", "Calibrating lens $index from ${estimate}x up to ${limit}x")
+        calibratingIndex = index
+        calibration = LensCalibration(estimate, physicalId, limit)
+        resendZoom()
+    }
+
+    private fun finishCalibration(reason: String) {
+        if (!calibrating) return
+        Log.i("Camera2", "Lens calibration $reason: ${zoomStops.ratios}")
+        cameraHandler.removeCallbacks(calibrationTimeout)
+        calibrating = false
+        calibration = null
+        calibratingIndex = -1
+        calibrationQueue.clear()
+        resendZoom()
+        onZoomStopsChanged(zoomStops.ratios.toFloatArray())
+        onCalibrationChanged(false)
     }
 
     /** Logs the physical lens the camera reports as active, when it changes: shows whether a stop reached its lens. */
@@ -1413,6 +1466,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     companion object {
         /** Where the calibrated telephoto switch ratios are remembered. */
         private const val CALIBRATION_PREFS = "nuadyr_zoom_calibration"
+
+        /** The longest the first-launch calibration may block the app before it is dropped and the estimates stay. */
+        private const val CALIBRATION_TIMEOUT_MILLIS = 10_000L
 
         private const val STATE_PREVIEW = 0
         private const val STATE_WAITING_LOCK = 1

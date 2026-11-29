@@ -279,6 +279,10 @@ class CameraPreview : FrameLayout, CameraEvents {
         listener?.onZoomStopsChanged()
     }
 
+    override fun onCalibrationChanged(active: Boolean) {
+        listener?.onCalibrationChanged(active)
+    }
+
     override fun onCameraClosed() {
         cameraState = CameraState.CAMERA_CLOSED
     }
@@ -437,6 +441,9 @@ class CameraPreview : FrameLayout, CameraEvents {
 
         /** The zoom stops were corrected after the camera opened; read them again with [getZoomStops]. */
         fun onZoomStopsChanged()
+
+        /** The lens stops are being calibrated (true) or are final (false). */
+        fun onCalibrationChanged(active: Boolean)
 
         /** The camera failed to open, or its preview failed to start; [message] says which. */
         fun onError(message: String)
