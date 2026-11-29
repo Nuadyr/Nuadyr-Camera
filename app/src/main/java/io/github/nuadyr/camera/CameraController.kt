@@ -18,8 +18,12 @@ import kotlin.coroutines.resume
 /** Photo size CameraKit aims for (its own default is 2 MP). It picks the closest size the camera offers. */
 private const val IMAGE_MEGAPIXELS = 12f
 
-/** CameraKit never calls back when a capture fails, so a capture that takes longer than this is given up on. */
-private const val CAPTURE_TIMEOUT_MILLIS = 10_000L
+/**
+ * CameraKit never calls back when a capture fails, so a capture that takes longer than this is given up on. A dark
+ * shot adds three bounded steps to the metering a single shot already does (see `LowLightAssist` in :camerakit):
+ * autofocus up to 2 s, the wait for a steady phone up to 0.6 s and the burst up to 8 s, so up to about 10.6 s.
+ */
+private const val CAPTURE_TIMEOUT_MILLIS = 20_000L
 
 /**
  * Owns the [CameraKitView] and the camera state the UI needs (flash availability and mode).

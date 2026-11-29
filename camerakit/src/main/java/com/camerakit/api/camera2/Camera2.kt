@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.Context.CAMERA_SERVICE
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.camera2.*
 import android.hardware.camera2.params.ExtensionSessionConfiguration
 import android.hardware.camera2.params.OutputConfiguration
@@ -22,6 +26,7 @@ import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
 import java.util.concurrent.Executor
+import kotlin.math.sqrt
 
 @RequiresApi(21)
 @SuppressWarnings("MissingPermission")
@@ -90,6 +95,39 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // The binned readout of the open camera (see BinnedStream): sizes are limited to it.
     private var binnedStream: BinnedStream = BinnedStream.UNKNOWN
 
+    // Low light still assist (see LowLightAssist). It decides when a dark shot is taken and which frame of a short
+    // burst is kept; it never changes what a frame contains. The gyroscope is only listened to while a dark shot
+    // waits for the phone to settle.
+    private val sensorManager: SensorManager? = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val gyroscope: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    private val steadinessGate = SteadinessGate()
+
+    @Volatile
+    private var gyroListening = false
+
+    private val gyroListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val x = event.values[0]
+            val y = event.values[1]
+            val z = event.values[2]
+            steadinessGate.onSample(event.timestamp, sqrt(x * x + y * y + z * z))
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        }
+    }
+
+    // True while the photo being taken uses the assist. Decided once, when the shutter is pressed.
+    @Volatile
+    private var assistedShot = false
+
+    // Uptime after which an assisted shot stops waiting for autofocus to lock.
+    private var afWaitDeadline = 0L
+
+    // The burst of the assisted shot in progress, null when there is none.
+    @Volatile
+    private var burst: Burst? = null
+
     @Synchronized
     override fun open(facing: CameraFacing) {
         cameraFacing = facing
@@ -134,6 +172,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun release() {
         sessionGeneration++
+        cancelBurst()
+        assistedShot = false
         lowLightDetector.reset()
         closeExtensionSession()
         cameraDevice?.close()
@@ -353,6 +393,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun stopPreview() {
         sessionGeneration++
+        cancelBurst()
 
         val captureSession = captureSession
         this.captureSession = null
@@ -388,7 +429,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun setPhotoSize(size: CameraSize) {
         requestedPhotoSize = size
-        this.imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+        val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+        // Does nothing outside a burst: a single shot is still collected by the preview callback.
+        reader.setOnImageAvailableListener({ onStillImageAvailable(it) }, cameraHandler)
+        this.imageReader = reader
     }
 
     @Synchronized
@@ -446,6 +490,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun capturePhoto(callback: (jpeg: ByteArray) -> Unit) {
         this.photoCallback = callback
+        cancelBurst()
+        assistedShot = LowLightAssist.shouldAssist(
+                veryLowLight = lowLightDetector.isLowLight,
+                flashOn = flash == CameraFlash.ON,
+                extensionActive = extensionSession != null,
+                rearCamera = cameraFacing == CameraFacing.BACK)
 
         if (extensionSession != null) {
             captureExtensionStill()
@@ -481,6 +531,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 afTriggered = true
                 captureState = STATE_WAITING_LOCK
                 waitingFrames = 0
+                afWaitDeadline = SystemClock.uptimeMillis() + LowLightAssist.AF_WAIT_MILLIS
                 captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
             } catch (e: Exception) {
@@ -535,6 +586,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             applyStillQuality(captureBuilder)
             applyExposureCompensation(captureBuilder)
 
+            if (assistedShot) {
+                // The same request a single shot sends, fired up to LowLightAssist.BURST_FRAMES times.
+                startBurst(captureSession, captureBuilder)
+                return
+            }
+
             val delay = when (flash) {
                 CameraFlash.ON -> 75L
                 else -> 0L
@@ -559,6 +616,185 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 }
             }, delay)
         }
+    }
+
+    /**
+     * Whether the AF lock has been waited for long enough. A normal shot waits a handful of frames. In the dark,
+     * autofocus needs far longer (the frames are long and the search is slow), and a photo taken while it is still
+     * searching comes out of focus, so an assisted shot waits on the clock instead, up to
+     * [LowLightAssist.AF_WAIT_MILLIS], and is taken anyway after that.
+     */
+    private fun afWaitExpired(): Boolean {
+        return if (assistedShot) {
+            SystemClock.uptimeMillis() >= afWaitDeadline
+        } else {
+            waitingFrames >= AF_WAIT_FRAMES
+        }
+    }
+
+    /** The frames of one assisted shot. Its counters are only changed on the camera thread. */
+    private class Burst(val session: CameraCaptureSession, val builder: CaptureRequest.Builder) {
+        val jpegs = ArrayList<ByteArray>()
+        var startedAt = 0L
+        var requested = 0
+        var completed = 0
+        var failed = 0
+        var watchdog: Runnable? = null
+    }
+
+    /**
+     * Assisted still, in three steps, none of which changes the pixels of a frame:
+     *  1. wait (at most [LowLightAssist.STEADY_WAIT_MILLIS]) until the gyroscope says the phone is steady;
+     *  2. fire the still request [LowLightAssist.BURST_FRAMES] times, one after the other, so the lens keeps the
+     *     autofocus lock and each JPEG is collected before the next frame is fired;
+     *  3. keep the sharpest frame (see [BurstFramePicker]) and hand over its JPEG bytes as they are.
+     * If a frame never arrives the frames in hand are used, and if none arrive the photo is taken the way a single
+     * shot is, so the assist cannot cost the photo.
+     */
+    private fun startBurst(session: CameraCaptureSession, builder: CaptureRequest.Builder) {
+        val burst = Burst(session, builder)
+        this.burst = burst
+        steadinessGate.reset()
+        val listening = startGyro()
+        val steadyDeadline = SystemClock.uptimeMillis() + LowLightAssist.STEADY_WAIT_MILLIS
+
+        cameraHandler.post(object : Runnable {
+            override fun run() {
+                if (this@Camera2.burst !== burst) {
+                    stopGyro()
+                    return
+                }
+
+                val ready = !listening || steadinessGate.isSteady || SystemClock.uptimeMillis() >= steadyDeadline
+                if (ready) {
+                    stopGyro()
+                    burst.startedAt = SystemClock.uptimeMillis()
+                    fireBurstFrame(burst)
+                } else {
+                    cameraHandler.postDelayed(this, LowLightAssist.STEADY_POLL_MILLIS)
+                }
+            }
+        })
+    }
+
+    private fun fireBurstFrame(burst: Burst) {
+        if (this.burst !== burst) return
+
+        burst.requested++
+        armBurstWatchdog(burst)
+        try {
+            burst.session.capture(burst.builder.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    logStillResult(result)
+                    burst.completed++
+                    advanceBurst(burst)
+                }
+
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    burst.failed++
+                    advanceBurst(burst)
+                }
+            }, cameraHandler)
+        } catch (e: Exception) {
+            Log.e("Camera2", "Burst frame could not be fired", e)
+            burst.failed++
+            finishBurst(burst)
+        }
+    }
+
+    /** Collects the JPEG of a burst frame. Outside a burst nothing is done: the preview callback collects it. */
+    private fun onStillImageAvailable(reader: ImageReader) {
+        val burst = burst ?: return
+        val image = reader.acquireNextImage() ?: return
+        try {
+            val buffer = image.planes[0].buffer
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            burst.jpegs.add(bytes)
+        } finally {
+            image.close()
+        }
+        advanceBurst(burst)
+    }
+
+    /** Fires the next frame once the current one is fully in (result and JPEG), or finishes the burst. */
+    private fun advanceBurst(burst: Burst) {
+        if (this.burst !== burst) return
+        if (burst.completed + burst.failed < burst.requested) return
+        if (burst.jpegs.size + burst.failed < burst.requested) return
+
+        val timeLeft = LowLightAssist.BURST_TIMEOUT_MILLIS - (SystemClock.uptimeMillis() - burst.startedAt)
+        if (burst.failed == 0 &&
+                burst.requested < LowLightAssist.BURST_FRAMES &&
+                timeLeft > LowLightAssist.FRAME_TIMEOUT_MILLIS) {
+            fireBurstFrame(burst)
+        } else {
+            finishBurst(burst)
+        }
+    }
+
+    /** Gives the camera [LowLightAssist.FRAME_TIMEOUT_MILLIS] for the frame just fired, within the whole budget. */
+    private fun armBurstWatchdog(burst: Burst) {
+        burst.watchdog?.let { cameraHandler.removeCallbacks(it) }
+        val timeLeft = LowLightAssist.BURST_TIMEOUT_MILLIS - (SystemClock.uptimeMillis() - burst.startedAt)
+        val wait = minOf(LowLightAssist.FRAME_TIMEOUT_MILLIS, timeLeft).coerceAtLeast(0L)
+        val watchdog = Runnable { finishBurst(burst) }
+        burst.watchdog = watchdog
+        cameraHandler.postDelayed(watchdog, wait)
+    }
+
+    private fun finishBurst(burst: Burst) {
+        if (this.burst !== burst) return
+        this.burst = null
+        burst.watchdog?.let { cameraHandler.removeCallbacks(it) }
+
+        if (burst.jpegs.isEmpty()) {
+            // Nothing arrived. Take the photo the way a single shot does rather than lose it.
+            Log.w("Camera2", "Burst delivered no frame, falling back to a single still")
+            assistedShot = false
+            captureStillPicture()
+            return
+        }
+
+        val best = pickBestJpeg(burst.jpegs)
+        unlockFocus()
+        val callback = photoCallback
+        photoCallback = null
+        callback?.invoke(best)
+    }
+
+    /** The JPEG to keep. The bytes are returned exactly as the camera produced them. */
+    private fun pickBestJpeg(jpegs: List<ByteArray>): ByteArray {
+        if (jpegs.size == 1) return jpegs[0]
+
+        val stats = jpegs.map { JpegFrameStats.measure(it) ?: FrameStats(-1.0, -1.0) }
+        val index = BurstFramePicker.pickBest(stats).coerceIn(0, jpegs.size - 1)
+        Log.i("Camera2", "Burst: ${jpegs.size} frames, sharpness=${stats.map { "%.4f".format(it.sharpness) }} " +
+                "luma=${stats.map { "%.1f".format(it.meanLuma) }} kept=$index")
+        return jpegs[index]
+    }
+
+    /** Drops a burst in progress, for a new shot, a stopped preview or a released camera. */
+    private fun cancelBurst() {
+        val burst = burst ?: return
+        this.burst = null
+        burst.watchdog?.let { cameraHandler.removeCallbacks(it) }
+        stopGyro()
+    }
+
+    private fun startGyro(): Boolean {
+        val manager = sensorManager ?: return false
+        val sensor = gyroscope ?: return false
+        if (!gyroListening) {
+            gyroListening = manager.registerListener(gyroListener, sensor, SensorManager.SENSOR_DELAY_GAME, cameraHandler)
+        }
+        return gyroListening
+    }
+
+    private fun stopGyro() {
+        if (!gyroListening) return
+        gyroListening = false
+        sensorManager?.unregisterListener(gyroListener)
     }
 
     /**
@@ -807,7 +1043,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                         runPreCaptureSequence()
                     } else if (null == afState || CaptureResult.CONTROL_AF_STATE_INACTIVE == afState) {
                         takeStill()
-                    } else if (waitingFrames >= 5) {
+                    } else if (afWaitExpired()) {
                         waitingFrames = 0
                         takeStill()
                     } else {
@@ -892,6 +1128,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private const val VERY_LOW_LIGHT_EXIT_ISO = 1000
         private const val VERY_LOW_LIGHT_ENTER_EXPOSURE_NS = 100_000_000L // 1/10 s
         private const val VERY_LOW_LIGHT_EXIT_EXPOSURE_NS = 66_000_000L   // ~1/15 s
+
+        /** Frames (progress + completed results both count) a normal shot waits for the AF lock before shooting anyway. */
+        private const val AF_WAIT_FRAMES = 5
 
         /** Frames (progress + completed results both count) to wait for the AE pre-capture before shooting anyway. */
         private const val PRECAPTURE_TIMEOUT_FRAMES = 40
