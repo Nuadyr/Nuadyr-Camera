@@ -94,13 +94,6 @@ fun CameraCharacteristics.supportsOpticalStabilization(): Boolean {
             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
 }
 
-/** True when the camera offers electronic (video) stabilisation. */
-@RequiresApi(21)
-fun CameraCharacteristics.supportsVideoStabilization(): Boolean {
-    return supportsMode(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
-}
-
 /**
  * True when the camera lists [CaptureRequest.SENSOR_PIXEL_MODE] (Android 12+), i.e. it can be told explicitly whether
  * to read the sensor binned (default) or at full resolution. Quad-Bayer sensors bin 2x2 / 3x3 / 4x4 pixels into one

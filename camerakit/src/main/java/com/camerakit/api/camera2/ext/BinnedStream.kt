@@ -15,8 +15,8 @@ import com.camerakit.type.CameraSize
  * The contract, which [com.camerakit.api.camera2.Camera2] applies on every path:
  *  1. Size: every preview and photo size is at most the binned array ([limit]). Nothing is offered that the binned
  *     readout would have to upscale, and the full-resolution map is never read.
- *  2. Request: every capture request (regular and extension, preview and still) carries the default (binned) sensor
- *     pixel mode whenever the camera or extension lists that key.
+ *  2. Request: no request sets the sensor pixel mode. The default (binned) mode is the key's own default and no
+ *     stream here is configured for the maximum-resolution mode, so the full readout cannot be reached.
  *  3. Never empty: [limit] always leaves at least one size when it is given any, so the filter can never remove the
  *     last way to take a photo.
  *  4. Proof: the pixel mode each result reports is checked (see `verifyBinned` in Camera2).

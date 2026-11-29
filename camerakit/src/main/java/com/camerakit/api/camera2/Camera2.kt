@@ -81,9 +81,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     // Watches the metering of the running preview to tell a dark scene from a bright one. Noise reduction, edge
     // sharpening and low light boost follow it automatically (see applyNoiseAndEdge, applyLowLightBoost).
-    private val lowLightDetector = LowLightDetector()
+    private val lowLightDetector = LowLightDetector(
+            enterIso = VERY_LOW_LIGHT_ENTER_ISO,
+            exitIso = VERY_LOW_LIGHT_EXIT_ISO,
+            enterExposureNs = VERY_LOW_LIGHT_ENTER_EXPOSURE_NS,
+            exitExposureNs = VERY_LOW_LIGHT_EXIT_EXPOSURE_NS)
 
-    // The binned readout of the open camera (see BinnedStream): sizes are limited to it, requests pin its pixel mode.
+    // The binned readout of the open camera (see BinnedStream): sizes are limited to it.
     private var binnedStream: BinnedStream = BinnedStream.UNKNOWN
 
     // True once a result of the current preview session has been checked for the binned pixel mode.
@@ -196,7 +200,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 applyLowLightBoost(previewRequestBuilder)
                 applyStabilization(previewRequestBuilder)
-                applyBinning(previewRequestBuilder)
                 applyExposureCompensation(previewRequestBuilder)
 
                 captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
@@ -247,7 +250,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     previewBuilder.setIfSupported(requestKeys, CaptureRequest.CONTROL_AF_MODE,
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                     applyStabilization(previewBuilder, requestKeys)
-                    applyBinning(previewBuilder, requestKeys)
                     applyExposureCompensation(previewBuilder, requestKeys)
                     session.setRepeatingRequest(previewBuilder.build(), cameraExecutor, extensionCaptureCallback)
                     extensionPreviewBuilder = previewBuilder
@@ -500,19 +502,22 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val previewRequestBuilder = previewRequestBuilder
         val captureSession = captureSession
         if (previewRequestBuilder != null && captureSession != null) {
-            previewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
-            captureState = STATE_WAITING_PRECAPTURE
-            captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
-            previewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, null)
+            // A still is metered and taken under the plain AE mode, so the mode (and the torch, which only works
+            // under it) is set BEFORE the trigger: the trigger then runs under the mode the still uses, and AE is not
+            // restarted by a mode change between the trigger and its result. unlockFocus puts the boost back.
+            previewRequestBuilder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             previewRequestBuilder.set(CaptureRequest.FLASH_MODE, when (this.flash) {
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_TORCH
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
-            // A still is metered and taken under the plain AE mode, so the pre-capture converges under that mode too.
-            // Metering under low light boost and then shooting under plain AE would hand the still an exposure that
-            // was never settled for it (and the torch only works under the plain mode as well). unlockFocus puts the
-            // boost back for the preview.
-            previewRequestBuilder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            previewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+            waitingFrames = 0
+            captureState = STATE_WAITING_PRECAPTURE
+            try {
+                captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
+            } finally {
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, null)
+            }
             captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
 
         }
@@ -575,8 +580,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         builder.set(CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
         applyStabilization(builder)
 
-        applyBinning(builder)
-
         val characteristics = cameraCharacteristics ?: return
         applyNoiseAndEdge(builder, characteristics)
         setHighQuality(builder, characteristics, CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,
@@ -610,8 +613,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * off for third-party camera apps; without it a handheld photo in ordinary indoor light comes out smeared. It is
      * set on the preview too, so the lens is already stabilised when the shutter is pressed.
      *
-     * OIS is used when the lens has it. Electronic stabilisation is only the fallback for cameras without OIS,
-     * because running both together is discouraged (the two corrections fight each other).
+     * OIS only. Electronic (video) stabilisation is deliberately not a fallback: it crops the field of view of the
+     * preview, and a still does not get the same crop, so the viewfinder framing would not match the photo.
      *
      * [supportedKeys] is set for extension sessions, which reject keys outside the set they advertise.
      */
@@ -623,32 +626,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                         CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
             }
-        } else if (characteristics.supportsVideoStabilization()) {
-            if (supportedKeys == null || supportedKeys.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE)) {
-                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
-            }
-        }
-    }
-
-    /**
-     * Sensor binning, gapless. The binned readout is the camera's default one, so it is chosen by which streams are
-     * configured, not switched per frame. The sizes offered are limited to the binned array (see [BinnedStream]) and
-     * this pins [CaptureRequest.SENSOR_PIXEL_MODE] to the default (binned) mode on every request, so a vendor pipeline
-     * never falls back to the full-resolution readout, which is far noisier in the dark. A camera that does not list
-     * the key has no other readout than the default one, so the binned stream still holds without it.
-     *
-     * [supportedKeys] is set for extension sessions, whose own key list decides.
-     */
-    private fun applyBinning(builder: CaptureRequest.Builder,
-                             supportedKeys: Set<CaptureRequest.Key<*>>? = null) {
-        val allowed = if (supportedKeys != null) {
-            supportedKeys.contains(CaptureRequest.SENSOR_PIXEL_MODE)
-        } else {
-            cameraCharacteristics?.supportsSensorPixelMode() == true
-        }
-        if (allowed) {
-            builder.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_DEFAULT)
         }
     }
 
@@ -754,7 +731,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             })
             builder.setIfSupported(keys, CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
             applyStabilization(builder, keys)
-            applyBinning(builder, keys)
             applyExposureCompensation(builder, keys)
             session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
         } catch (e: Exception) {
@@ -891,6 +867,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                             aeState == CaptureResult.CONTROL_AE_STATE_PRECAPTURE ||
                             aeState == CaptureRequest.CONTROL_AE_STATE_FLASH_REQUIRED) {
                         captureState = STATE_WAITING_NON_PRECAPTURE
+                    } else if (++waitingFrames >= PRECAPTURE_TIMEOUT_FRAMES) {
+                        // The camera never reported the pre-capture state: shoot rather than wait for ever.
+                        waitingFrames = 0
+                        takeStill()
                     }
                 }
                 STATE_WAITING_NON_PRECAPTURE -> {
@@ -954,6 +934,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
          * quality noise reduction and edge in every scene) when comparing photos from two builds.
          */
         private const val STILL_AUTO_TUNING = true
+
+        /** Edge enhancement only drops to FAST when metering reaches these limits (very low light, not a dim room). */
+        private const val VERY_LOW_LIGHT_ENTER_ISO = 1600
+        private const val VERY_LOW_LIGHT_EXIT_ISO = 1000
+        private const val VERY_LOW_LIGHT_ENTER_EXPOSURE_NS = 100_000_000L // 1/10 s
+        private const val VERY_LOW_LIGHT_EXIT_EXPOSURE_NS = 66_000_000L   // ~1/15 s
+
+        /** Frames (progress + completed results both count) to wait for the AE pre-capture before shooting anyway. */
+        private const val PRECAPTURE_TIMEOUT_FRAMES = 40
 
         /** Zero shutter lag trades photo quality for speed (see applyStillQuality). Leave off for the sharpest stills. */
         private const val STILL_USE_ZSL = false
