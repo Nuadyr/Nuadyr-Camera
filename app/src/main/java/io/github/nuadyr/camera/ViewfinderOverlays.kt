@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -44,17 +45,25 @@ private const val GRID_ALPHA = 0.4f
 private val GridStroke = 1.dp
 
 private const val LEVEL_TOLERANCE_DEGREES = 1f
-private const val LEVEL_LINE_WIDTH_FRACTION = 0.5f
-private const val LEVEL_IDLE_ALPHA = 0.7f
 private const val HALF = 0.5f
 
 /** Past this share of gravity lying across the screen plane the phone is too flat for a horizon to mean anything. */
 private const val LEVEL_FLAT_FRACTION = 0.5f
-private val LevelStroke = 2.dp
-private val LevelLabelOffset = 64.dp
-private val LevelLabelPadding = 8.dp
-private val LevelLabelCorner = 12.dp
 private const val SCRIM_ALPHA = 0.5f
+
+/** Shared by the focus ring and the level so the two read as one set: same hairline stroke, same idle tint. */
+internal val IndicatorStroke = 1.5.dp
+internal const val INDICATOR_IDLE_ALPHA = 0.85f
+
+/** The focus ring sits at the centre of the horizon, in the gap the level line leaves for it. */
+internal val FocusRingDiameter = 12.dp
+
+private val LevelHalfLength = 56.dp
+private val LevelHalfGap = 14.dp
+private val LevelLabelOffset = 30.dp
+private val LevelLabelPaddingH = 6.dp
+private val LevelLabelPaddingV = 1.dp
+private val LevelLabelCorner = 8.dp
 
 private val CountdownSize = 120.dp
 
@@ -74,35 +83,39 @@ fun GridOverlay(modifier: Modifier = Modifier) {
 }
 
 /**
- * Horizon line that counter-rotates against the phone's roll, so it stays parallel to the real horizon. It turns green
- * (and the readout reaches 0.0°) within [LEVEL_TOLERANCE_DEGREES]. Hidden when the phone lies too flat. Reads the
- * gravity sensor only while composed; no permission needed.
+ * Horizon hairline, split around the focus ring, that counter-rotates against the phone's roll so it stays parallel
+ * to the real horizon. It turns green (and the readout reaches 0.0°) within [LEVEL_TOLERANCE_DEGREES]. Hidden when
+ * the phone lies too flat. Reads the gravity sensor only while composed; no permission needed.
  */
 @Composable
 fun LevelOverlay(modifier: Modifier = Modifier) {
     val tilt by rememberTiltDegrees()
     val current = tilt ?: return
     val isLevel = abs(current) <= LEVEL_TOLERANCE_DEGREES
-    val color = if (isLevel) FocusGreen else Color.White.copy(alpha = LEVEL_IDLE_ALPHA)
+    val color = if (isLevel) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA)
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val half = size.width * LEVEL_LINE_WIDTH_FRACTION * HALF
             val centre = Offset(size.width * HALF, size.height * HALF)
+            val gap = LevelHalfGap.toPx()
+            val reach = LevelHalfLength.toPx()
+            val stroke = IndicatorStroke.toPx()
+            // Two short hairline segments either side of the focus ring, turned together against the phone's roll.
             rotate(degrees = current, pivot = centre) {
-                drawLine(color, Offset(centre.x - half, centre.y), Offset(centre.x + half, centre.y), LevelStroke.toPx())
+                drawLine(color, Offset(centre.x - reach, centre.y), Offset(centre.x - gap, centre.y), stroke, StrokeCap.Round)
+                drawLine(color, Offset(centre.x + gap, centre.y), Offset(centre.x + reach, centre.y), stroke, StrokeCap.Round)
             }
         }
         // The number is the non-colour cue for "level".
         Text(
             text = stringResource(R.string.level_degrees, current),
             color = color,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             modifier = Modifier
                 .offset(y = LevelLabelOffset)
                 .clip(RoundedCornerShape(LevelLabelCorner))
                 .background(Color.Black.copy(alpha = SCRIM_ALPHA))
-                .padding(horizontal = LevelLabelPadding),
+                .padding(horizontal = LevelLabelPaddingH, vertical = LevelLabelPaddingV),
         )
     }
 }
