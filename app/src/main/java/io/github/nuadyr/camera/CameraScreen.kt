@@ -401,12 +401,14 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/** Focus indicator: white while searching, green once autofocus has locked on. */
+/** Focus indicator: white while searching, green once autofocus has locked on. Small so it never hides the subject. */
 @Composable
 private fun FocusRing(focused: Boolean, modifier: Modifier = Modifier) {
-    val color by animateColorAsState(if (focused) FocusGreen else Color.White.copy(alpha = 0.7f), label = "focusRing")
-    Canvas(modifier = modifier.size(84.dp)) {
-        drawCircle(color = color, radius = size.minDimension / 2 - 2.dp.toPx(), center = Offset(size.width / 2, size.height / 2), style = Stroke(width = 2.dp.toPx()))
+    val color by animateColorAsState(if (focused) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA), label = "focusRing")
+    Canvas(modifier = modifier.size(FocusRingDiameter)) {
+        val stroke = IndicatorStroke.toPx()
+        // Inset by half the stroke so the outline stays inside the canvas and the ring measures exactly its diameter.
+        drawCircle(color = color, radius = (size.minDimension - stroke) / 2, center = Offset(size.width / 2, size.height / 2), style = Stroke(width = stroke))
     }
 }
 
