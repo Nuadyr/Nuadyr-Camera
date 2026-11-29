@@ -126,6 +126,7 @@ class CameraController(context: Context) {
         setFlash(CameraKit.FLASH_OFF)
         setCameraListener(object : CameraKitView.CameraListener {
             override fun onOpened() = refreshCameraSupport()
+            override fun onZoomStopsChanged() = refreshZoomStops()
             override fun onClosed() {
                 flashAvailable = false
                 extensions = emptyList()
@@ -239,10 +240,15 @@ class CameraController(context: Context) {
         evStep = view.exposureCompensationStep
         evIndex = evIndex.coerceIn(evMin, evMax)
         view.setExposureCompensation(evIndex)
+        refreshZoomStops()
+        extensions = view.supportedExtensions.toList()
+    }
+
+    /** Re-reads the lens stops; also runs when the telephoto stop is corrected (3.4x becomes 3.5x) after opening. */
+    private fun refreshZoomStops() {
         zoomStops = view.zoomStops.toList().ifEmpty { listOf(MAIN_ZOOM) }
         zoomStop = zoomStops.minBy { abs(it - zoomStop) }
         view.setZoomStop(zoomStop)
-        extensions = view.supportedExtensions.toList()
     }
 
     private fun refreshFlashSupport() {

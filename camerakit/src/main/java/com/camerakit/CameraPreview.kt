@@ -82,6 +82,11 @@ class CameraPreview : FrameLayout, CameraEvents {
     private var surfaceTexture: CameraSurfaceTexture? = null
     private var attributes: CameraAttributes? = null
 
+    // The zoom stops as corrected by the telephoto calibration; replaces the ones in [attributes] until the camera
+    // opens again.
+    @Volatile
+    private var zoomStopsOverride: FloatArray? = null
+
     // The surface texture the current preview session was started on; null while no preview is started. A new GL
     // surface brings a new texture, which is why identity (not just the preview state) decides whether to restart.
     @Volatile
@@ -235,7 +240,7 @@ class CameraPreview : FrameLayout, CameraEvents {
     }
 
     /** Lens stops of the open camera, ascending; just 1x before it opens or when it has one lens. */
-    fun getZoomStops(): FloatArray = attributes?.zoomStops ?: floatArrayOf(1f)
+    fun getZoomStops(): FloatArray = zoomStopsOverride ?: attributes?.zoomStops ?: floatArrayOf(1f)
 
     fun getExtension(): CameraExtension? {
         return selectedExtension
@@ -264,8 +269,14 @@ class CameraPreview : FrameLayout, CameraEvents {
     override fun onCameraOpened(cameraAttributes: CameraAttributes) {
         cameraState = CameraState.CAMERA_OPENED
         attributes = cameraAttributes
+        zoomStopsOverride = null
         cameraOpenContinuation?.resume(Unit)
         cameraOpenContinuation = null
+    }
+
+    override fun onZoomStopsChanged(ratios: FloatArray) {
+        zoomStopsOverride = ratios
+        listener?.onZoomStopsChanged()
     }
 
     override fun onCameraClosed() {
@@ -423,6 +434,9 @@ class CameraPreview : FrameLayout, CameraEvents {
         fun onPreviewStarted()
         fun onPreviewStopped()
         fun onFocusChanged(focused: Boolean)
+
+        /** The zoom stops were corrected after the camera opened; read them again with [getZoomStops]. */
+        fun onZoomStopsChanged()
 
         /** The camera failed to open, or its preview failed to start; [message] says which. */
         fun onError(message: String)

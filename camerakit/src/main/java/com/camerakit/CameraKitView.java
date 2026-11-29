@@ -93,6 +93,13 @@ public class CameraKitView extends GestureLayout {
          */
         void onClosed();
 
+        /**
+         * The zoom stops changed after the camera opened (the telephoto stop was calibrated); read them again with
+         * {@link CameraKitView#getZoomStops()}.
+         */
+        default void onZoomStopsChanged() {
+        }
+
     }
 
     /**
@@ -309,6 +316,20 @@ public class CameraKitView extends GestureLayout {
                         @Override
                         public void run() {
                             mCameraListener.onClosed();
+                        }
+                    });
+                }
+            }
+
+            @Override
+            public void onZoomStopsChanged() {
+                if (mCameraListener != null) {
+                    post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (mCameraListener != null) {
+                                mCameraListener.onZoomStopsChanged();
+                            }
                         }
                     });
                 }

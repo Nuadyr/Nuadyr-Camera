@@ -17,7 +17,8 @@ import kotlin.math.roundToInt
  *
  * Camera2 does not publish the ratio at which the camera switches lens, so a stop is the focal length of its lens
  * divided by that of the main lens, rounded to [RATIO_STEP]. The widest lens is exact: when the range starts below 1x
- * that bound is the ultrawide by definition.
+ * that bound is the ultrawide by definition. The telephoto estimate can sit a step below the real switch, so
+ * [TelephotoCalibration] finds the real one at run time.
  *
  * @param ratios ascending, distinct, first one is the widest lens
  * @param physicalIds the physical camera behind each ratio, same order; null entries when unknown
@@ -33,6 +34,16 @@ class ZoomStops(val ratios: List<Float>, val physicalIds: List<String?> = ratios
 
     /** The physical camera behind [ratio], or null when unknown. */
     fun physicalIdOf(ratio: Float): String? = physicalIds.getOrNull(ratios.indexOf(nearest(ratio)))
+
+    /** Index of the telephoto stop (the longest lens, above 1x), or -1 when there is none. */
+    val teleIndex: Int
+        get() = if (ratios.size > 1 && ratios.last() > MAIN_RATIO) ratios.lastIndex else -1
+
+    /** The same stops with the one at [index] moved to [ratio]; used once the real switch ratio of a lens is known. */
+    fun withRatio(index: Int, ratio: Float): ZoomStops {
+        if (index !in ratios.indices) return this
+        return ZoomStops(ratios.toMutableList().also { it[index] = ratio }, physicalIds)
+    }
 
     /** One lens of the back camera: its id and focal length in 35 mm equivalent millimetres. */
     class Lens(val physicalId: String, val equivalentFocalLength: Float)

@@ -13,4 +13,7 @@ interface CameraEvents {
     /** Autofocus locked on (true) or is searching / has no focus (false). Camera2 only. */
     fun onFocusChanged(focused: Boolean)
 
+    /** The zoom stops were corrected after the camera opened (telephoto calibration). Camera2 only. */
+    fun onZoomStopsChanged(ratios: FloatArray) {}
+
 }

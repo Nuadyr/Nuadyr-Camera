@@ -81,4 +81,20 @@ class ZoomStopsTest {
         assertEquals("2", stops.physicalIdOf(0.6f))
         assertEquals("0", stops.physicalIdOf(1f))
     }
+
+    @Test
+    fun withRatioMovesOnlyThatStop() {
+        val stops = ZoomStops(listOf(0.5f, 1f, 3.4f), listOf("2", "0", "3"))
+        val moved = stops.withRatio(stops.teleIndex, 3.5f)
+
+        assertEquals(listOf(0.5f, 1f, 3.5f), moved.ratios)
+        assertEquals(listOf<String?>("2", "0", "3"), moved.physicalIds)
+        assertEquals(2, moved.teleIndex)
+    }
+
+    @Test
+    fun noTelephotoWhenTheLongestStopIsTheMainLens() {
+        assertEquals(-1, ZoomStops.SINGLE.teleIndex)
+        assertEquals(-1, ZoomStops(listOf(0.5f, 1f)).teleIndex)
+    }
 }
