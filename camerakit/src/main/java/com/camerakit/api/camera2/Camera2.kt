@@ -125,6 +125,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         imageReader = null
         previewStarted = false
         focusLocked = false
+        releasingFocus = false
         onCameraClosed()
     }
 
@@ -403,6 +404,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         }
     }
 
+    /** Fires the still once: moving out of the waiting states stops later frames from firing it again. */
+    private fun takeStill() {
+        captureState = STATE_PICTURE_TAKEN
+        captureStillPicture()
+    }
+
     private fun captureStillPicture() {
         val captureSession = captureSession
         val cameraDevice = cameraDevice
@@ -423,11 +430,21 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             }
 
             cameraHandler.postDelayed({
-                captureSession.capture(captureBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                        unlockFocus()
-                    }
-                }, cameraHandler)
+                try {
+                    captureSession.capture(captureBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                            unlockFocus()
+                        }
+
+                        // A failed still must release the focus lock too, or the lock outlives the capture.
+                        override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                            unlockFocus()
+                        }
+                    }, cameraHandler)
+                } catch (e: Exception) {
+                    Log.e("Camera2", "Still capture failed", e)
+                    unlockFocus()
+                }
             }, delay)
         }
     }
@@ -496,23 +513,44 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun unlockFocus() {
         val previewRequestBuilder = previewRequestBuilder
         val captureSession = captureSession
+        captureState = STATE_PREVIEW
         if (previewRequestBuilder != null && captureSession != null) {
-            previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
-            captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
-            captureState = STATE_PREVIEW
-            previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
-            previewRequestBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-            captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
+            try {
+                // Frames already in flight still report the old lock; reportFocus ignores it until it clears.
+                releasingFocus = true
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
+                previewRequestBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+                captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
+            } catch (e: Exception) {
+                releasingFocus = false
+                Log.e("Camera2", "Could not release the focus lock", e)
+            }
         }
     }
 
+    @Volatile
     private var captureState: Int = STATE_PREVIEW
+
+    // True from the moment the focus lock is cancelled until the camera stops reporting a locked AF state.
+    private var releasingFocus = false
 
     /** Reports autofocus transitions: "focused" is a passive (continuous AF) or locked focus. */
     private fun reportFocus(result: CaptureResult) {
         val afState = result.get(CaptureResult.CONTROL_AF_STATE)
-        val focused = afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+        var focused = afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
                 afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+        if (releasingFocus) {
+            if (afState == null) return
+            if (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                    afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) {
+                focused = false
+            } else {
+                releasingFocus = false
+            }
+        }
         if (focused != focusLocked) {
             focusLocked = focused
             onFocusChanged(focused)
@@ -540,10 +578,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     if (CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED == afState || CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED == afState) {
                         runPreCaptureSequence()
                     } else if (null == afState || CaptureResult.CONTROL_AF_STATE_INACTIVE == afState) {
-                        captureStillPicture()
+                        takeStill()
                     } else if (waitingFrames >= 5) {
                         waitingFrames = 0
-                        captureStillPicture()
+                        takeStill()
                     } else {
                         waitingFrames++
                     }
