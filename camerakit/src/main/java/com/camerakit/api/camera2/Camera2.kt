@@ -8,6 +8,7 @@ import android.hardware.camera2.*
 import android.hardware.camera2.params.ExtensionSessionConfiguration
 import android.hardware.camera2.params.OutputConfiguration
 import android.media.ImageReader
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import android.util.Log
 import android.view.Surface
@@ -126,6 +127,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         previewStarted = false
         focusLocked = false
         releasingFocus = false
+        focusResetUntil = 0L
+        afTriggered = false
+        lastAfState = null
         onCameraClosed()
     }
 
@@ -376,13 +380,34 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val previewRequestBuilder = previewRequestBuilder
         val captureSession = captureSession
         if (previewRequestBuilder != null && captureSession != null) {
+            if (lastAfState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED) {
+                // Continuous AF has already focused (the green ring), so lock nothing: with no lock there is no
+                // lock to get stuck, and the lens keeps following the scene after the photo. A lock that is already
+                // held (FOCUSED_LOCKED) is not skipped, so the cancel after this photo clears it.
+                afTriggered = false
+                cameraHandler.post {
+                    try {
+                        runPreCaptureSequence()
+                    } catch (e: Exception) {
+                        Log.e("Camera2", "Pre-capture failed", e)
+                        unlockFocus()
+                    }
+                }
+                return
+            }
+
             try {
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                afTriggered = true
                 captureState = STATE_WAITING_LOCK
                 waitingFrames = 0
                 captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
             } catch (e: Exception) {
+                // Never leave the trigger on the shared builder: every later repeating request would carry it.
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
+                afTriggered = false
+                captureState = STATE_PREVIEW
             }
         }
     }
@@ -514,32 +539,61 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val previewRequestBuilder = previewRequestBuilder
         val captureSession = captureSession
         captureState = STATE_PREVIEW
-        if (previewRequestBuilder != null && captureSession != null) {
-            try {
+        if (previewRequestBuilder == null || captureSession == null) return
+
+        try {
+            if (afTriggered) {
+                afTriggered = false
                 // Frames already in flight still report the old lock; reportFocus ignores it until it clears.
                 releasingFocus = true
+                focusResetUntil = SystemClock.uptimeMillis() + FOCUS_RESET_HOLD_MILLIS
+
+                // Some cameras ignore a plain cancel while in continuous mode and keep the lock. Switching the AF
+                // mode together with the cancel resets the AF state machine; continuous AF is restored right after.
+                if (supportsAutoFocusMode()) {
+                    previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                }
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
-                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
+                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
-                previewRequestBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-                captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
-            } catch (e: Exception) {
-                releasingFocus = false
-                Log.e("Camera2", "Could not release the focus lock", e)
             }
+            previewRequestBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
+        } catch (e: Exception) {
+            releasingFocus = false
+            previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
+            Log.e("Camera2", "Could not release the focus lock", e)
         }
+    }
+
+    private fun supportsAutoFocusMode(): Boolean {
+        val modes = cameraCharacteristics?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+        return modes != null && modes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO)
     }
 
     @Volatile
     private var captureState: Int = STATE_PREVIEW
 
+    // True while a capture holds an AF lock that unlockFocus still has to cancel.
+    private var afTriggered = false
+
+    // The latest AF state the camera reported, used to tell whether continuous AF is already focused.
+    @Volatile
+    private var lastAfState: Int? = null
+
     // True from the moment the focus lock is cancelled until the camera stops reporting a locked AF state.
     private var releasingFocus = false
+
+    // Until this uptime the focus is reported as lost after a photo that held a lock. Continuous AF in a still scene
+    // refocuses within a frame or two, which the screen cannot show, so the reset is held long enough to be seen.
+    private var focusResetUntil = 0L
 
     /** Reports autofocus transitions: "focused" is a passive (continuous AF) or locked focus. */
     private fun reportFocus(result: CaptureResult) {
         val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+        lastAfState = afState
         var focused = afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
                 afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
         if (releasingFocus) {
@@ -551,6 +605,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 releasingFocus = false
             }
         }
+        if (SystemClock.uptimeMillis() < focusResetUntil) focused = false
         if (focused != focusLocked) {
             focusLocked = focused
             onFocusChanged(focused)
@@ -641,6 +696,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private const val STATE_WAITING_PRECAPTURE = 2
         private const val STATE_WAITING_NON_PRECAPTURE = 3
         private const val STATE_PICTURE_TAKEN = 4
+
+        /** How long the focus counts as lost after a photo, so the ring and controls visibly reset. */
+        private const val FOCUS_RESET_HOLD_MILLIS = 800L
 
         /** JPEG_QUALITY for still captures. Camera HALs usually default to 90-95; 100 trades file size for fidelity. */
         private const val STILL_JPEG_QUALITY: Byte = 100
