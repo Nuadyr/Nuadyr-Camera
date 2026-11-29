@@ -2,6 +2,7 @@ package com.camerakit.api.camera2.ext
 
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import androidx.annotation.RequiresApi
 import android.view.SurfaceHolder
@@ -84,4 +85,42 @@ fun CameraCharacteristics.getExposureCompensationRange(): IntRange {
 fun CameraCharacteristics.getExposureCompensationStep(): Float {
     val step = get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP) ?: return 0f
     return step.toFloat()
+}
+
+/** True when the lens has optical image stabilisation (OIS) that can be switched on. */
+@RequiresApi(21)
+fun CameraCharacteristics.supportsOpticalStabilization(): Boolean {
+    return supportsMode(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+}
+
+/** True when the camera offers electronic (video) stabilisation. */
+@RequiresApi(21)
+fun CameraCharacteristics.supportsVideoStabilization(): Boolean {
+    return supportsMode(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+}
+
+/**
+ * True when the camera lists [CaptureRequest.SENSOR_PIXEL_MODE] (Android 12+), i.e. it can be told explicitly whether
+ * to read the sensor binned (default) or at full resolution. Quad-Bayer sensors bin 2x2 / 3x3 / 4x4 pixels into one
+ * for the default mode, which is what gives the clean low-light output.
+ */
+@RequiresApi(31)
+fun CameraCharacteristics.supportsSensorPixelMode(): Boolean {
+    return availableCaptureRequestKeys.contains(CaptureRequest.SENSOR_PIXEL_MODE)
+}
+
+/** True when the camera has the Android 15 low light boost auto-exposure mode. */
+@RequiresApi(35)
+fun CameraCharacteristics.supportsLowLightBoost(): Boolean {
+    return supportsMode(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES,
+            CameraMetadata.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY)
+}
+
+/** The first mode in [preferred] this camera lists for [key], or null when it lists none of them. */
+@RequiresApi(21)
+fun CameraCharacteristics.firstSupportedMode(key: CameraCharacteristics.Key<IntArray>, vararg preferred: Int): Int? {
+    val available = get(key) ?: return null
+    return preferred.firstOrNull { available.contains(it) }
 }

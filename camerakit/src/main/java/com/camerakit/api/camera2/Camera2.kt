@@ -79,6 +79,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     private val cameraExecutor = Executor { command -> cameraHandler.post(command) }
 
+    // Watches the metering of the running preview to tell a dark scene from a bright one. Noise reduction, edge
+    // sharpening and low light boost follow it automatically (see applyNoiseAndEdge, applyLowLightBoost).
+    private val lowLightDetector = LowLightDetector()
+
     @Synchronized
     override fun open(facing: CameraFacing) {
         cameraFacing = facing
@@ -121,6 +125,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun release() {
         sessionGeneration++
+        lowLightDetector.reset()
         closeExtensionSession()
         cameraDevice?.close()
         cameraDevice = null
@@ -178,7 +183,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 previewRequestBuilder.addTarget(surface)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                applyLowLightBoost(previewRequestBuilder)
                 applyStabilization(previewRequestBuilder)
+                applyBinning(previewRequestBuilder)
                 applyExposureCompensation(previewRequestBuilder)
 
                 captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
@@ -228,6 +235,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     previewBuilder.addTarget(surface)
                     previewBuilder.setIfSupported(requestKeys, CaptureRequest.CONTROL_AF_MODE,
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    applyStabilization(previewBuilder, requestKeys)
                     applyExposureCompensation(previewBuilder, requestKeys)
                     session.setRepeatingRequest(previewBuilder.build(), cameraExecutor, extensionCaptureCallback)
                     extensionPreviewBuilder = previewBuilder
@@ -486,6 +494,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_TORCH
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
+            // The torch only works under the plain AE mode, not under low light boost.
+            applyLowLightBoost(previewRequestBuilder)
             captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
 
         }
@@ -548,13 +558,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         builder.set(CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
         applyStabilization(builder)
 
+        applyBinning(builder)
+
         val characteristics = cameraCharacteristics ?: return
-        if (characteristics.supportsNoiseReductionMode(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)) {
-            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-        }
-        if (characteristics.supportsEdgeMode(CaptureRequest.EDGE_MODE_HIGH_QUALITY)) {
-            builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
-        }
+        applyNoiseAndEdge(builder, characteristics)
         setHighQuality(builder, characteristics, CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,
                 CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
         setHighQuality(builder, characteristics, CameraCharacteristics.SHADING_AVAILABLE_MODES,
@@ -582,16 +589,102 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /**
-     * Optical image stabilization is off unless the app asks for it, and many phones leave it off for third-party
-     * camera apps. Without it a handheld photo in ordinary indoor light comes out smeared. Set on the preview too,
-     * so the lens is already stabilised when the shutter is pressed.
+     * Steady shot, always on. Optical image stabilisation is off unless the app asks for it, and many phones leave it
+     * off for third-party camera apps; without it a handheld photo in ordinary indoor light comes out smeared. It is
+     * set on the preview too, so the lens is already stabilised when the shutter is pressed.
+     *
+     * OIS is used when the lens has it. Electronic stabilisation is only the fallback for cameras without OIS,
+     * because running both together is discouraged (the two corrections fight each other).
+     *
+     * [supportedKeys] is set for extension sessions, which reject keys outside the set they advertise.
      */
-    private fun applyStabilization(builder: CaptureRequest.Builder) {
+    private fun applyStabilization(builder: CaptureRequest.Builder,
+                                   supportedKeys: Set<CaptureRequest.Key<*>>? = null) {
         val characteristics = cameraCharacteristics ?: return
-        if (characteristics.supportsMode(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
-                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)) {
-            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+        if (characteristics.supportsOpticalStabilization()) {
+            if (supportedKeys == null || supportedKeys.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)) {
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            }
+        } else if (characteristics.supportsVideoStabilization()) {
+            if (supportedKeys == null || supportedKeys.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE)) {
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+            }
         }
+    }
+
+    /**
+     * Sensor binning, automatic. The photo and preview sizes this class offers come from the camera's default stream
+     * map, which is the binned readout: on a Quad-Bayer sensor 2x2 (or larger) pixel groups are merged into one,
+     * which collects more light per pixel and so keeps noise down. Binning is chosen by the stream, not switched
+     * per frame, so what this adds is pinning [CaptureRequest.SENSOR_PIXEL_MODE] to the default (binned) mode
+     * wherever the camera lists the key, so a vendor pipeline never falls back to the full-resolution readout,
+     * which is far noisier in the dark.
+     */
+    private fun applyBinning(builder: CaptureRequest.Builder) {
+        val characteristics = cameraCharacteristics ?: return
+        if (characteristics.supportsSensorPixelMode()) {
+            builder.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_DEFAULT)
+        }
+    }
+
+    /**
+     * Noise reduction against sharpness, automatic. Both fight each other: strong noise reduction smooths away fine
+     * detail, and strong edge enhancement sharpens the noise too.
+     *  - Bright scene (low ISO, little noise): minimal noise reduction and high quality edge enhancement keep the
+     *    most detail.
+     *  - Dark scene (see [lowLightDetector]): high quality noise reduction, and the lighter edge enhancement so it
+     *    does not bring the remaining noise back out.
+     * Each mode is only set when the camera lists it, falling back along the list.
+     */
+    private fun applyNoiseAndEdge(builder: CaptureRequest.Builder, characteristics: CameraCharacteristics) {
+        val dark = lowLightDetector.isLowLight
+
+        val noiseMode = if (dark) {
+            characteristics.firstSupportedMode(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+        } else {
+            characteristics.firstSupportedMode(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                    CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL, CaptureRequest.NOISE_REDUCTION_MODE_FAST,
+                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        }
+        if (noiseMode != null) builder.set(CaptureRequest.NOISE_REDUCTION_MODE, noiseMode)
+
+        val edgeMode = if (dark) {
+            characteristics.firstSupportedMode(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                    CaptureRequest.EDGE_MODE_FAST, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+        } else {
+            characteristics.firstSupportedMode(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                    CaptureRequest.EDGE_MODE_HIGH_QUALITY, CaptureRequest.EDGE_MODE_FAST)
+        }
+        if (edgeMode != null) builder.set(CaptureRequest.EDGE_MODE, edgeMode)
+    }
+
+    /**
+     * Low light, automatic. With the Android 15 low light boost AE mode the camera brightens a dark preview by itself
+     * and stops when the scene is bright again, so it can stay selected all the time. It replaces the plain AE mode,
+     * and the torch only works under the plain one, so it is not used while the flash is forced on. Cameras without
+     * the mode keep the plain AE mode. Stills run on the plain AE mode; their dark-scene handling is the noise and
+     * edge tuning above (and the Night extension, where the camera has it).
+     */
+    private fun applyLowLightBoost(builder: CaptureRequest.Builder) {
+        val characteristics = cameraCharacteristics ?: return
+        val boost = flash != CameraFlash.ON && characteristics.supportsLowLightBoost()
+        builder.set(CaptureRequest.CONTROL_AE_MODE, if (boost) {
+            CameraMetadata.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY
+        } else {
+            CameraMetadata.CONTROL_AE_MODE_ON
+        })
+    }
+
+    /** Feeds the metering of one preview frame to [lowLightDetector]. */
+    private fun trackLowLight(result: CaptureResult) {
+        lowLightDetector.update(
+                result.get(CaptureResult.SENSOR_SENSITIVITY),
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                result.get(CaptureResult.CONTROL_LOW_LIGHT_BOOST_STATE) ==
+                        CameraMetadata.CONTROL_LOW_LIGHT_BOOST_STATE_ACTIVE)
     }
 
     /** What the camera actually did for a still, to check against the saved photo's EXIF when a result looks soft. */
@@ -600,6 +693,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         Log.i("Camera2", "Still: exposure=${exposureMs}ms iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} " +
                 "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)} " +
                 "nr=${result.get(CaptureResult.NOISE_REDUCTION_MODE)} edge=${result.get(CaptureResult.EDGE_MODE)} " +
+                "lowLight=${lowLightDetector.isLowLight} " +
                 "af=${result.get(CaptureResult.CONTROL_AF_STATE)} focus=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}")
     }
 
@@ -622,6 +716,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
             builder.setIfSupported(keys, CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
+            applyStabilization(builder, keys)
             applyExposureCompensation(builder, keys)
             session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
         } catch (e: Exception) {
@@ -667,6 +762,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
             }
             previewRequestBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            applyLowLightBoost(previewRequestBuilder)
             captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
         } catch (e: Exception) {
             releasingFocus = false
@@ -724,6 +820,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         private fun process(result: CaptureResult) {
             reportFocus(result)
+            trackLowLight(result)
             when (captureState) {
                 STATE_PREVIEW -> {
                     val image = imageReader?.acquireLatestImage()
@@ -794,6 +891,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         override fun onCaptureResultAvailable(session: CameraExtensionSession, request: CaptureRequest, result: TotalCaptureResult) {
             reportFocus(result)
+            trackLowLight(result)
         }
 
     }
