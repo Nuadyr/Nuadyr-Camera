@@ -124,3 +124,24 @@ fun CameraCharacteristics.firstSupportedMode(key: CameraCharacteristics.Key<IntA
     val available = get(key) ?: return null
     return preferred.firstOrNull { available.contains(it) }
 }
+
+/**
+ * The binned readout of this camera (see [BinnedStream]). The full-resolution array is only read from cameras that
+ * list the ultra high resolution capability, where the key is defined.
+ */
+@RequiresApi(31)
+fun CameraCharacteristics.getBinnedStream(): BinnedStream {
+    val active = get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            ?.let { CameraSize(it.width(), it.height()) }
+
+    val hasMaxResolution = get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR) == true
+    val full = if (hasMaxResolution) {
+        get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)
+                ?.let { CameraSize(it.width(), it.height()) }
+    } else {
+        null
+    }
+
+    return if (active == null || active.area() <= 0) BinnedStream.UNKNOWN else BinnedStream(active, full)
+}

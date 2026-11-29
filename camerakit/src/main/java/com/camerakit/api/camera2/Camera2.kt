@@ -83,11 +83,19 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // sharpening and low light boost follow it automatically (see applyNoiseAndEdge, applyLowLightBoost).
     private val lowLightDetector = LowLightDetector()
 
+    // The binned readout of the open camera (see BinnedStream): sizes are limited to it, requests pin its pixel mode.
+    private var binnedStream: BinnedStream = BinnedStream.UNKNOWN
+
+    // True once a result of the current preview session has been checked for the binned pixel mode.
+    @Volatile
+    private var binnedVerified = false
+
     @Synchronized
     override fun open(facing: CameraFacing) {
         cameraFacing = facing
         val cameraId = cameraManager.getCameraId(facing) ?: throw RuntimeException()
         val cameraCharacteristics = cameraManager.getCameraCharacteristics(cameraId)
+        val binnedStream = cameraCharacteristics.getBinnedStream()
         // Extensions are optional: a camera without any, or an OEM extension service that does not answer, just
         // leaves this empty and the regular session is used.
         val extensionCharacteristics = cameraManager.getExtensionCharacteristicsOrNull(cameraId)
@@ -96,7 +104,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         cameraManager.whenDeviceAvailable(cameraId, cameraHandler) {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(cameraDevice: CameraDevice) {
-                    val cameraAttributes = Attributes(cameraCharacteristics, facing, extensions)
+                    val cameraAttributes = Attributes(cameraCharacteristics, facing, extensions, binnedStream)
+                    this@Camera2.binnedStream = binnedStream
                     this@Camera2.cameraDevice = cameraDevice
                     this@Camera2.cameraAttributes = cameraAttributes
                     this@Camera2.cameraCharacteristics = cameraCharacteristics
@@ -134,6 +143,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         cameraAttributes = null
         cameraCharacteristics = null
         extensionCharacteristics = null
+        binnedStream = BinnedStream.UNKNOWN
         imageReader?.close()
         imageReader = null
         previewStarted = false
@@ -159,6 +169,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val cameraDevice = cameraDevice
         val imageReader = imageReader
         if (cameraDevice != null && imageReader != null) {
+            binnedVerified = false
             val surface = Surface(surfaceTexture)
             val extension = requestedExtension
             if (extension != null &&
@@ -236,6 +247,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     previewBuilder.setIfSupported(requestKeys, CaptureRequest.CONTROL_AF_MODE,
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                     applyStabilization(previewBuilder, requestKeys)
+                    applyBinning(previewBuilder, requestKeys)
                     applyExposureCompensation(previewBuilder, requestKeys)
                     session.setRepeatingRequest(previewBuilder.build(), cameraExecutor, extensionCaptureCallback)
                     extensionPreviewBuilder = previewBuilder
@@ -293,9 +305,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                                      previewTarget: CameraSize,
                                      photoTarget: CameraSize): ExtensionPlan? {
         return try {
+            // Extension sessions are held to the binned readout as well: an extension that also offers full-resolution
+            // JPEG sizes must not be given one of them.
             val sizes = pickExtensionSizes(
-                    characteristics.getExtensionPreviewSizes(platformId),
-                    characteristics.getExtensionPhotoSizes(platformId),
+                    binnedStream.limit(characteristics.getExtensionPreviewSizes(platformId)),
+                    binnedStream.limit(characteristics.getExtensionPhotoSizes(platformId)),
                     previewTarget,
                     photoTarget) ?: return null
             ExtensionPlan(sizes.first, sizes.second, characteristics.getExtensionRequestKeys(platformId))
@@ -615,17 +629,40 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /**
-     * Sensor binning, automatic. The photo and preview sizes this class offers come from the camera's default stream
-     * map, which is the binned readout: on a Quad-Bayer sensor 2x2 (or larger) pixel groups are merged into one,
-     * which collects more light per pixel and so keeps noise down. Binning is chosen by the stream, not switched
-     * per frame, so what this adds is pinning [CaptureRequest.SENSOR_PIXEL_MODE] to the default (binned) mode
-     * wherever the camera lists the key, so a vendor pipeline never falls back to the full-resolution readout,
-     * which is far noisier in the dark.
+     * Sensor binning, gapless. The binned readout is the camera's default one, so it is chosen by which streams are
+     * configured, not switched per frame. The sizes offered are limited to the binned array (see [BinnedStream]) and
+     * this pins [CaptureRequest.SENSOR_PIXEL_MODE] to the default (binned) mode on every request, so a vendor pipeline
+     * never falls back to the full-resolution readout, which is far noisier in the dark. A camera that does not list
+     * the key has no other readout than the default one, so the binned stream still holds without it.
+     *
+     * [supportedKeys] is set for extension sessions, whose own key list decides.
      */
-    private fun applyBinning(builder: CaptureRequest.Builder) {
-        val characteristics = cameraCharacteristics ?: return
-        if (characteristics.supportsSensorPixelMode()) {
+    private fun applyBinning(builder: CaptureRequest.Builder,
+                             supportedKeys: Set<CaptureRequest.Key<*>>? = null) {
+        val allowed = if (supportedKeys != null) {
+            supportedKeys.contains(CaptureRequest.SENSOR_PIXEL_MODE)
+        } else {
+            cameraCharacteristics?.supportsSensorPixelMode() == true
+        }
+        if (allowed) {
             builder.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_DEFAULT)
+        }
+    }
+
+    /**
+     * Checks once per preview session that the camera really ran the binned readout. A result that reports another
+     * pixel mode is logged, since it means a request or a stream left the binned stream. Cameras that do not report
+     * the mode are treated as binned (their only readout is the default one).
+     */
+    private fun verifyBinned(result: CaptureResult) {
+        if (binnedVerified) return
+        binnedVerified = true
+        val mode = result.get(CaptureResult.SENSOR_PIXEL_MODE)
+        if (mode != null && mode != CameraMetadata.SENSOR_PIXEL_MODE_DEFAULT) {
+            Log.w("Camera2", "Not the binned readout: sensor pixel mode $mode, binning x${binnedStream.binningFactor}")
+        } else {
+            Log.i("Camera2", "Binned readout: mode=$mode array=${binnedStream.activeArray} " +
+                    "full=${binnedStream.fullResolution} x${binnedStream.binningFactor}")
         }
     }
 
@@ -693,7 +730,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         Log.i("Camera2", "Still: exposure=${exposureMs}ms iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} " +
                 "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)} " +
                 "nr=${result.get(CaptureResult.NOISE_REDUCTION_MODE)} edge=${result.get(CaptureResult.EDGE_MODE)} " +
-                "lowLight=${lowLightDetector.isLowLight} " +
+                "lowLight=${lowLightDetector.isLowLight} pixelMode=${result.get(CaptureResult.SENSOR_PIXEL_MODE)} " +
                 "af=${result.get(CaptureResult.CONTROL_AF_STATE)} focus=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}")
     }
 
@@ -717,6 +754,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             })
             builder.setIfSupported(keys, CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
             applyStabilization(builder, keys)
+            applyBinning(builder, keys)
             applyExposureCompensation(builder, keys)
             session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
         } catch (e: Exception) {
@@ -821,6 +859,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private fun process(result: CaptureResult) {
             reportFocus(result)
             trackLowLight(result)
+            verifyBinned(result)
             when (captureState) {
                 STATE_PREVIEW -> {
                     val image = imageReader?.acquireLatestImage()
@@ -892,6 +931,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override fun onCaptureResultAvailable(session: CameraExtensionSession, request: CaptureRequest, result: TotalCaptureResult) {
             reportFocus(result)
             trackLowLight(result)
+            verifyBinned(result)
         }
 
     }
@@ -915,15 +955,17 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     private class Attributes(cameraCharacteristics: CameraCharacteristics,
                              cameraFacing: CameraFacing,
-                             cameraExtensions: Array<CameraExtension>) : CameraAttributes {
+                             cameraExtensions: Array<CameraExtension>,
+                             binnedStream: BinnedStream) : CameraAttributes {
 
         override val facing: CameraFacing = cameraFacing
 
         override val sensorOrientation: Int = cameraCharacteristics.getSensorOrientation()
 
-        override val previewSizes: Array<CameraSize> = cameraCharacteristics.getPreviewSizes()
+        // Both lists are limited to the binned readout, so whatever size the preview picks from them is a binned one.
+        override val previewSizes: Array<CameraSize> = binnedStream.limit(cameraCharacteristics.getPreviewSizes())
 
-        override val photoSizes: Array<CameraSize> = cameraCharacteristics.getPhotoSizes()
+        override val photoSizes: Array<CameraSize> = binnedStream.limit(cameraCharacteristics.getPhotoSizes())
 
         override val flashes: Array<CameraFlash> = cameraCharacteristics.getFlashes()
 
