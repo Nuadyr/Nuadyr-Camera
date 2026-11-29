@@ -20,6 +20,7 @@ import com.camerakit.api.CameraApi
 import com.camerakit.api.CameraAttributes
 import com.camerakit.api.CameraEvents
 import com.camerakit.api.CameraHandler
+import com.camerakit.api.CameraNotReadyException
 import com.camerakit.api.camera2.ext.*
 import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
@@ -131,15 +132,30 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun open(facing: CameraFacing) {
         cameraFacing = facing
-        val cameraId = cameraManager.getCameraId(facing) ?: throw RuntimeException()
+        val cameraId = cameraManager.getCameraId(facing)
+                ?: throw IllegalStateException("This device has no $facing camera")
+        Log.i("Camera2", "Opening the $facing camera (id $cameraId)")
         val cameraCharacteristics = cameraManager.getCameraCharacteristics(cameraId)
         val binnedStream = cameraCharacteristics.getBinnedStream()
         // Extensions are optional: a camera without any, or an OEM extension service that does not answer, just
-        // leaves this empty and the regular session is used.
+        // leaves this empty and the regular session is used. The query is timed because it asks a vendor service.
+        val extensionQueryStart = SystemClock.uptimeMillis()
         val extensionCharacteristics = cameraManager.getExtensionCharacteristicsOrNull(cameraId)
         val extensions: Array<CameraExtension> =
                 extensionCharacteristics?.getUsableExtensions() ?: emptyArray<CameraExtension>()
+        Log.i("Camera2", "Extension query for the $facing camera took ${SystemClock.uptimeMillis() - extensionQueryStart} ms")
         cameraManager.whenDeviceAvailable(cameraId, cameraHandler) {
+            openDevice(cameraId, facing, cameraCharacteristics, binnedStream, extensionCharacteristics, extensions)
+        }
+    }
+
+    private fun openDevice(cameraId: String,
+                           facing: CameraFacing,
+                           cameraCharacteristics: CameraCharacteristics,
+                           binnedStream: BinnedStream,
+                           extensionCharacteristics: CameraExtensionCharacteristics?,
+                           extensions: Array<CameraExtension>) {
+        try {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(cameraDevice: CameraDevice) {
                     val cameraAttributes = Attributes(cameraCharacteristics, facing, extensions, binnedStream)
@@ -148,10 +164,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     this@Camera2.cameraAttributes = cameraAttributes
                     this@Camera2.cameraCharacteristics = cameraCharacteristics
                     this@Camera2.extensionCharacteristics = extensionCharacteristics
+                    Log.i("Camera2", "The $facing camera is open")
                     onCameraOpened(cameraAttributes)
                 }
 
                 override fun onDisconnected(cameraDevice: CameraDevice) {
+                    Log.w("Camera2", "The $facing camera was disconnected")
                     cameraDevice.close()
                     this@Camera2.cameraDevice = null
                     this@Camera2.captureSession = null
@@ -160,12 +178,18 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 }
 
                 override fun onError(cameraDevice: CameraDevice, error: Int) {
+                    Log.e("Camera2", "The $facing camera reported error $error")
                     cameraDevice.close()
                     this@Camera2.cameraDevice = null
                     this@Camera2.captureSession = null
                     this@Camera2.extensionSession = null
+                    onCameraError()
                 }
             }, cameraHandler)
+        } catch (e: Exception) {
+            // Thrown on the camera thread, where nobody would see it: report it instead of waiting for ever.
+            Log.e("Camera2", "Could not open the $facing camera", e)
+            onCameraError()
         }
     }
 
@@ -216,29 +240,114 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 return
             }
 
-            startRegularPreview(cameraDevice, surface, imageReader)
+            startRegularPreview(cameraDevice, surfaceTexture, surface, imageReader)
+        } else {
+            throw CameraNotReadyException("No open camera or photo size to start a preview with")
         }
     }
 
-    private fun startRegularPreview(cameraDevice: CameraDevice, surface: Surface, imageReader: ImageReader) {
-        sessionGeneration++
-        cameraDevice.getCaptureSession(surface, imageReader, cameraHandler) { captureSession ->
+    /**
+     * Starts the regular preview session. [attempt] 0 is the configuration the app asked for. When the camera
+     * refuses it (see [retryRegularPreview]) smaller ones are tried, and if all are refused the app is told through
+     * [onPreviewError] rather than being left waiting for a first frame that will never come.
+     */
+    private fun startRegularPreview(cameraDevice: CameraDevice,
+                                    surfaceTexture: SurfaceTexture,
+                                    surface: Surface,
+                                    imageReader: ImageReader,
+                                    attempt: Int = 0) {
+        val generation = ++sessionGeneration
+        val retry = { retryRegularPreview(cameraDevice, surfaceTexture, surface, attempt, generation) }
+        try {
+            cameraDevice.getCaptureSession(surface, imageReader, cameraHandler, onFailed = retry) { captureSession ->
+                if (captureSession != null) {
+                    if (generation != sessionGeneration) {
+                        // The preview was stopped (or restarted) while this session was being configured.
+                        closeQuietly(captureSession)
+                    } else {
+                        try {
+                            this.captureSession = captureSession
+                            val previewRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                            previewRequestBuilder.addTarget(surface)
+                            applyContinuousAf(previewRequestBuilder)
+                            previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                            applyStabilization(previewRequestBuilder)
+                            applyExposureCompensation(previewRequestBuilder)
 
-            if(captureSession != null) {
-                this.captureSession = captureSession
+                            captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
+                            this.previewRequestBuilder = previewRequestBuilder
+                        } catch (e: Exception) {
+                            Log.e("Camera2", "Could not start the preview", e)
+                            onPreviewError()
+                        }
+                    }
+                }
             }
-            
-            if (captureSession != null) {
-                val previewRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                previewRequestBuilder.addTarget(surface)
-                previewRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                applyStabilization(previewRequestBuilder)
-                applyExposureCompensation(previewRequestBuilder)
+        } catch (e: Exception) {
+            // createCaptureSession can also refuse a configuration straight away.
+            Log.e("Camera2", "Could not configure the capture session", e)
+            retry()
+        }
+    }
 
-                captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
-                this.previewRequestBuilder = previewRequestBuilder
+    /**
+     * The camera refused the session. A preview and a JPEG stream at their full sizes are only guaranteed on the
+     * most capable cameras, so try smaller ones, in this order: (1) a preview of at most 1080p, (2) that and a JPEG
+     * of at most 8 MP. Each keeps the aspect ratio. A step that changes nothing is skipped; when none is left the
+     * app is told the preview failed.
+     */
+    private fun retryRegularPreview(cameraDevice: CameraDevice,
+                                    surfaceTexture: SurfaceTexture,
+                                    surface: Surface,
+                                    attempt: Int,
+                                    generation: Int) {
+        if (generation != sessionGeneration) return // stopped or released in the meantime
+        val attributes = cameraAttributes
+        var previewSize = requestedPreviewSize
+        var photoSize = requestedPhotoSize
+        try {
+            if (attributes != null && previewSize != null && photoSize != null) {
+                for (step in attempt + 1..LAST_SESSION_ATTEMPT) {
+                    val candidate = if (step == 1) {
+                        SizeFallback.preview(attributes.previewSizes.toList(), previewSize)
+                    } else {
+                        SizeFallback.photo(attributes.photoSizes.toList(), photoSize, previewSize)
+                    }
+                    val smaller = candidate ?: continue
+
+                    if (step == 1) previewSize = smaller else photoSize = smaller
+                    Log.w("Camera2", "Retrying the session (step $step) with preview=$previewSize photo=$photoSize")
+                    requestedPreviewSize = previewSize
+                    surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
+                    if (step == 2) setPhotoSize(photoSize)
+                    val reader = imageReader ?: break
+                    startRegularPreview(cameraDevice, surfaceTexture, surface, reader, step)
+                    return
+                }
             }
+        } catch (e: Exception) {
+            Log.e("Camera2", "Could not retry the session", e)
+        }
+
+        Log.e("Camera2", "The camera refused every session configuration it was offered")
+        onPreviewError()
+    }
+
+    private fun closeQuietly(session: CameraCaptureSession) {
+        try {
+            session.close()
+        } catch (e: Exception) {
+        }
+    }
+
+    /**
+     * Continuous autofocus, only where the camera lists it. A fixed-focus camera (usually the front one) lists no
+     * autofocus modes beyond OFF, and asking it for one is a request its camera HAL need not accept.
+     */
+    private fun applyContinuousAf(builder: CaptureRequest.Builder) {
+        val modes = cameraCharacteristics?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+        if (modes != null && modes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         }
     }
 
@@ -367,9 +476,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         extensionPreviewBuilder = null
         requestedPreviewSize?.let { surfaceTexture.setDefaultBufferSize(it.width, it.height) }
         try {
-            startRegularPreview(cameraDevice, surface, imageReader)
+            startRegularPreview(cameraDevice, surfaceTexture, surface, imageReader)
         } catch (e: Exception) {
             Log.e("Camera2", "Could not fall back to the regular session", e)
+            onPreviewError()
         }
     }
 
@@ -578,7 +688,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (captureSession != null && cameraDevice != null && imageReader != null) {
             val captureBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             captureBuilder.addTarget(imageReader.surface)
-            captureBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            applyContinuousAf(captureBuilder)
             captureBuilder.set(CaptureRequest.FLASH_MODE, when (flash) {
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
                 else -> CaptureRequest.FLASH_MODE_OFF
@@ -1134,6 +1244,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         /** Frames (progress + completed results both count) to wait for the AE pre-capture before shooting anyway. */
         private const val PRECAPTURE_TIMEOUT_FRAMES = 40
+
+        /** Last step of [retryRegularPreview]: 1 is a smaller preview, 2 adds a smaller JPEG. */
+        private const val LAST_SESSION_ATTEMPT = 2
 
         /** Zero shutter lag trades photo quality for speed (see applyStillQuality). Leave off for the sharpest stills. */
         private const val STILL_USE_ZSL = false

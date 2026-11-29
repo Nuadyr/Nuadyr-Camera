@@ -328,6 +328,18 @@ public class CameraKitView extends GestureLayout {
             }
 
             @Override
+            public void onError(@NotNull final String message) {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mErrorListener != null) {
+                            mErrorListener.onError(CameraKitView.this, new CameraException(message));
+                        }
+                    }
+                });
+            }
+
+            @Override
             public void onPreviewStarted() {
                 if (mPreviewListener != null) {
                     post(new Runnable() {

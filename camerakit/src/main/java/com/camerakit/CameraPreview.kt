@@ -2,6 +2,7 @@ package com.camerakit
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import android.util.AttributeSet
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -12,6 +13,7 @@ import com.camerakit.util.CameraSizeCalculator
 import com.camerakit.api.CameraApi
 import com.camerakit.api.CameraAttributes
 import com.camerakit.api.CameraEvents
+import com.camerakit.api.CameraNotReadyException
 import com.camerakit.api.ManagedCameraApi
 import com.camerakit.api.camera1.Camera1
 import com.camerakit.api.camera2.Camera2
@@ -22,7 +24,6 @@ import com.camerakit.type.CameraSize
 import jpegkit.Jpeg
 import kotlinx.coroutines.*
 import kotlin.coroutines.Continuation
-import kotlin.coroutines.suspendCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -30,6 +31,11 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     companion object {
         private const val FORCE_DEPRECATED_API = false
+        private const val TAG = "CameraPreview"
+
+        /** How long a camera may take to open, and then to deliver its first preview frame, before it is reported. */
+        private const val OPEN_TIMEOUT_MILLIS = 10_000L
+        private const val PREVIEW_TIMEOUT_MILLIS = 10_000L
     }
 
     var lifecycleState: LifecycleState = LifecycleState.STOPPED
@@ -79,7 +85,10 @@ class CameraPreview : FrameLayout, CameraEvents {
     private val cameraSurfaceView: CameraSurfaceView = CameraSurfaceView(context)
 
     private val cameraDispatcher: CoroutineDispatcher = newSingleThreadContext("CAMERA")
+    @Volatile
     private var cameraOpenContinuation: Continuation<Unit>? = null
+
+    @Volatile
     private var previewStartContinuation: Continuation<Unit>? = null
 
     @SuppressWarnings("NewApi")
@@ -117,7 +126,13 @@ class CameraPreview : FrameLayout, CameraEvents {
             runBlocking {
                 lifecycleState = LifecycleState.STARTED
                 cameraFacing = facing
-                openCamera()
+                try {
+                    withTimeout(OPEN_TIMEOUT_MILLIS) { openCamera() }
+                } catch (e: Exception) {
+                    // Never let a failed open end the coroutine unreported (that would crash the app) or leave this
+                    // thread waiting: later start and resume calls run on it.
+                    reportError("The $facing camera did not open", e)
+                }
             }
         }
     }
@@ -127,12 +142,19 @@ class CameraPreview : FrameLayout, CameraEvents {
             runBlocking {
                 lifecycleState = LifecycleState.RESUMED
                 try {
-                    startPreview()
-                } catch (e: Exception) {
+                    withTimeout(PREVIEW_TIMEOUT_MILLIS) { startPreview() }
+                } catch (e: CameraNotReadyException) {
                     // camera or surface not ready, wait.
+                } catch (e: Exception) {
+                    reportError("The $cameraFacing preview did not start", e)
                 }
             }
         }
+    }
+
+    private fun reportError(message: String, cause: Throwable) {
+        Log.e(TAG, message, cause)
+        listener?.onError(message)
     }
 
     fun pause() {
@@ -222,6 +244,14 @@ class CameraPreview : FrameLayout, CameraEvents {
     }
 
     override fun onCameraError() {
+        // Wakes start() with the failure; without a pending open (the camera failed later) the app is told directly.
+        val pending = cameraOpenContinuation
+        cameraOpenContinuation = null
+        if (pending != null) {
+            pending.resumeWithException(IllegalStateException("The camera reported an error"))
+        } else {
+            listener?.onError("The camera reported an error")
+        }
     }
 
     override fun onPreviewStarted() {
@@ -235,6 +265,13 @@ class CameraPreview : FrameLayout, CameraEvents {
     }
 
     override fun onPreviewError() {
+        val pending = previewStartContinuation
+        previewStartContinuation = null
+        if (pending != null) {
+            pending.resumeWithException(IllegalStateException("The camera refused the preview"))
+        } else {
+            listener?.onError("The camera refused the preview")
+        }
     }
 
     override fun onFocusChanged(focused: Boolean) {
@@ -268,14 +305,22 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     // Camera control:
 
-    private suspend fun openCamera(): Unit = suspendCoroutine {
+    // Cancellable, so a timeout can end the wait; the continuation is dropped then, so a late event finds none.
+    private suspend fun openCamera(): Unit = suspendCancellableCoroutine {
         cameraOpenContinuation = it
+        it.invokeOnCancellation { cameraOpenContinuation = null }
         cameraState = CameraState.CAMERA_OPENING
-        cameraApi.open(cameraFacing)
+        try {
+            cameraApi.open(cameraFacing)
+        } catch (e: Exception) {
+            cameraOpenContinuation = null
+            throw e
+        }
     }
 
-    private suspend fun startPreview(): Unit = suspendCoroutine {
+    private suspend fun startPreview(): Unit = suspendCancellableCoroutine {
         previewStartContinuation = it
+        it.invokeOnCancellation { previewStartContinuation = null }
         val surfaceTexture = surfaceTexture
         val attributes = attributes
         if (surfaceTexture != null && attributes != null) {
@@ -316,10 +361,15 @@ class CameraPreview : FrameLayout, CameraEvents {
             cameraApi.setPreviewOrientation(previewOrientation)
             cameraApi.setPreviewSize(previewSize)
             cameraApi.setPhotoSize(photoSize)
-            cameraApi.startPreview(surfaceTexture)
+            try {
+                cameraApi.startPreview(surfaceTexture)
+            } catch (e: Exception) {
+                previewStartContinuation = null
+                throw e
+            }
         } else {
-            it.resumeWithException(IllegalStateException())
             previewStartContinuation = null
+            it.resumeWithException(CameraNotReadyException("No surface or camera attributes yet"))
         }
     }
 
@@ -341,6 +391,9 @@ class CameraPreview : FrameLayout, CameraEvents {
         fun onPreviewStarted()
         fun onPreviewStopped()
         fun onFocusChanged(focused: Boolean)
+
+        /** The camera failed to open, or its preview failed to start; [message] says which. */
+        fun onError(message: String)
     }
 
 }

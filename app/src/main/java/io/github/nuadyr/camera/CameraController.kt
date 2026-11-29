@@ -1,6 +1,7 @@
 package io.github.nuadyr.camera
 
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -14,6 +15,8 @@ import com.camerakit.type.CameraFlash
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+
+private const val LOG_TAG = "NuadyrCamera"
 
 /** Photo size CameraKit aims for (its own default is 2 MP). It picks the closest size the camera offers. */
 private const val IMAGE_MEGAPIXELS = 12f
@@ -56,6 +59,14 @@ class CameraController(context: Context) {
      * it does not block or delay [flip], so a quick second flip simply keeps it showing until the last preview runs.
      */
     var previewLoading by mutableStateOf(true)
+        private set
+
+    /**
+     * True when the camera failed to open or its preview did not start (reported by CameraKit, or after it waited
+     * 10 s). [previewLoading] is false then, so Flip works and the other camera can be tried. Cleared when a camera
+     * starts opening again or a preview runs.
+     */
+    var previewFailed by mutableStateOf(false)
         private set
 
     /** True while autofocus is locked on (the focus ring is green). False for fixed-focus cameras. */
@@ -101,12 +112,14 @@ class CameraController(context: Context) {
                 extensions = emptyList()
                 focused = false
                 previewLoading = true
+                previewFailed = false
             }
         })
         setPreviewListener(object : CameraKitView.PreviewListener {
             // Camera attributes are guaranteed to be set once the preview runs.
             override fun onStart() {
                 previewLoading = false
+                previewFailed = false
                 refreshCameraSupport()
             }
 
@@ -115,6 +128,11 @@ class CameraController(context: Context) {
             }
         })
         setFocusListener { locked -> focused = locked }
+        setErrorListener { _, error ->
+            Log.e(LOG_TAG, "Camera failed: ${error.message}")
+            previewLoading = false
+            previewFailed = true
+        }
     }
 
     init {
@@ -156,6 +174,7 @@ class CameraController(context: Context) {
         flashAvailable = false
         focused = false
         previewLoading = true
+        previewFailed = false
         view.toggleFacing()
         isFront = view.facing == CameraKit.FACING_FRONT
     }

@@ -9,7 +9,11 @@ import android.util.Log
 import android.view.Surface
 
 @RequiresApi(21)
-fun CameraDevice.getCaptureSession(surface: Surface, imageReader: ImageReader, handler: Handler, callback: (captureSession: CameraCaptureSession?) -> Unit) {
+fun CameraDevice.getCaptureSession(surface: Surface,
+                                   imageReader: ImageReader,
+                                   handler: Handler,
+                                   onFailed: () -> Unit = {},
+                                   callback: (captureSession: CameraCaptureSession?) -> Unit) {
     createCaptureSession(listOf(surface, imageReader.surface), object: CameraCaptureSession.StateCallback() {
         override fun onConfigured(captureSession: CameraCaptureSession) {
             callback(captureSession)
@@ -21,7 +25,8 @@ fun CameraDevice.getCaptureSession(surface: Surface, imageReader: ImageReader, h
         }
 
         override fun onConfigureFailed(captureSession: CameraCaptureSession) {
-            callback(null)
+            Log.e("Camera2", "Capture session configuration failed")
+            onFailed()
         }
     }, handler)
 }

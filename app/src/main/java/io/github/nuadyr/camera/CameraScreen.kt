@@ -231,7 +231,11 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
 
         // Covers the viewfinder while the next preview starts (after a flip, or on start / resume). It sits under
         // the controls, which stay usable.
-        LoadingCover(visible = controller.previewLoading, modifier = Modifier.fillMaxSize())
+        LoadingCover(
+            visible = controller.previewLoading || controller.previewFailed,
+            failed = controller.previewFailed,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // Front-camera screen flash: a white sheet over the viewfinder, under the controls.
         if (screenFlashLit) Box(modifier = Modifier.fillMaxSize().background(Color.White))
@@ -385,10 +389,13 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/** Black cover with a spinner, announced to screen readers, shown while [visible]. */
+/**
+ * Black cover shown while [visible]: a spinner while a camera loads, or a message when it [failed] to start (the
+ * Flip button is enabled then). Announced to screen readers either way.
+ */
 @Composable
-private fun LoadingCover(visible: Boolean, modifier: Modifier = Modifier) {
-    val description = stringResource(R.string.camera_loading)
+private fun LoadingCover(visible: Boolean, failed: Boolean, modifier: Modifier = Modifier) {
+    val description = stringResource(if (failed) R.string.camera_failed else R.string.camera_loading)
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(LOADING_FADE_MILLIS)),
@@ -402,11 +409,21 @@ private fun LoadingCover(visible: Boolean, modifier: Modifier = Modifier) {
                 .background(Color.Black)
                 .semantics { liveRegion = LiveRegionMode.Polite; contentDescription = description },
         ) {
-            CircularProgressIndicator(
-                color = Color.White,
-                strokeWidth = LoadingIndicatorStroke,
-                modifier = Modifier.size(LoadingIndicatorSize),
-            )
+            if (failed) {
+                Text(
+                    text = description,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(32.dp),
+                )
+            } else {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = LoadingIndicatorStroke,
+                    modifier = Modifier.size(LoadingIndicatorSize),
+                )
+            }
         }
     }
 }
