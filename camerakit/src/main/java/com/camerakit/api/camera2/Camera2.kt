@@ -303,17 +303,20 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                                     generation: Int) {
         if (generation != sessionGeneration) return // stopped or released in the meantime
         val attributes = cameraAttributes
-        var previewSize = requestedPreviewSize
-        var photoSize = requestedPhotoSize
+        val currentPreview = requestedPreviewSize
+        val currentPhoto = requestedPhotoSize
         try {
-            if (attributes != null && previewSize != null && photoSize != null) {
+            if (attributes != null && currentPreview != null && currentPhoto != null) {
+                // Explicitly non-null, so the loop can change them without losing the null check.
+                var previewSize: CameraSize = currentPreview
+                var photoSize: CameraSize = currentPhoto
                 for (step in attempt + 1..LAST_SESSION_ATTEMPT) {
-                    val candidate = if (step == 1) {
+                    val smaller: CameraSize? = if (step == 1) {
                         SizeFallback.preview(attributes.previewSizes.toList(), previewSize)
                     } else {
                         SizeFallback.photo(attributes.photoSizes.toList(), photoSize, previewSize)
                     }
-                    val smaller = candidate ?: continue
+                    if (smaller == null) continue
 
                     if (step == 1) previewSize = smaller else photoSize = smaller
                     Log.w("Camera2", "Retrying the session (step $step) with preview=$previewSize photo=$photoSize")
