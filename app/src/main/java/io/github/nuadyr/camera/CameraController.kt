@@ -50,6 +50,14 @@ class CameraController(context: Context) {
     /** The flash button is shown for a rear camera with a flash, and always for the front camera. */
     val flashControlVisible: Boolean get() = isFront || flashAvailable
 
+    /**
+     * True from the moment a camera is being opened (app start, resume, or [flip]) until its preview delivers its
+     * first frame. The screen covers the viewfinder with a loading animation meanwhile. It only reports the state:
+     * it does not block or delay [flip], so a quick second flip simply keeps it showing until the last preview runs.
+     */
+    var previewLoading by mutableStateOf(true)
+        private set
+
     /** True while autofocus is locked on (the focus ring is green). False for fixed-focus cameras. */
     var focused by mutableStateOf(false)
         private set
@@ -92,11 +100,16 @@ class CameraController(context: Context) {
                 flashAvailable = false
                 extensions = emptyList()
                 focused = false
+                previewLoading = true
             }
         })
         setPreviewListener(object : CameraKitView.PreviewListener {
             // Camera attributes are guaranteed to be set once the preview runs.
-            override fun onStart() = refreshCameraSupport()
+            override fun onStart() {
+                previewLoading = false
+                refreshCameraSupport()
+            }
+
             override fun onStop() {
                 focused = false
             }
@@ -133,6 +146,8 @@ class CameraController(context: Context) {
     }
 
     fun flip() {
+        // The button is disabled while loading; this also drops a second tap that lands before it redraws.
+        if (previewLoading) return
         // The other camera has its own exposure range; start it at zero.
         evIndex = 0
         view.setExposureCompensation(evIndex)
@@ -140,6 +155,7 @@ class CameraController(context: Context) {
         applyFlash(false)
         flashAvailable = false
         focused = false
+        previewLoading = true
         view.toggleFacing()
         isFront = view.facing == CameraKit.FACING_FRONT
     }

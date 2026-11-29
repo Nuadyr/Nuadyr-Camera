@@ -13,6 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,6 +94,15 @@ private const val SCREEN_FLASH_LEAD_MILLIS = 400L
 private const val NO_COUNTDOWN = 0
 
 private const val BAR_SCRIM_ALPHA = 0.4f
+
+private const val DISABLED_CONTAINER_ALPHA = 0.08f
+private const val DISABLED_CONTENT_ALPHA = 0.5f
+
+/** Fade of the loading cover; short so a quick preview start does not flash a spinner for long. */
+private const val LOADING_FADE_MILLIS = 200
+
+private val LoadingIndicatorSize = 48.dp
+private val LoadingIndicatorStroke = 4.dp
 
 internal val FocusGreen = Color(0xFF34C759)
 
@@ -216,6 +229,10 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
 
         FocusRing(focused = controller.focused, modifier = Modifier.align(Alignment.Center))
 
+        // Covers the viewfinder while the next preview starts (after a flip, or on start / resume). It sits under
+        // the controls, which stay usable.
+        LoadingCover(visible = controller.previewLoading, modifier = Modifier.fillMaxSize())
+
         // Front-camera screen flash: a white sheet over the viewfinder, under the controls.
         if (screenFlashLit) Box(modifier = Modifier.fillMaxSize().background(Color.White))
 
@@ -295,6 +312,8 @@ private fun ControlBar(
                 label = stringResource(R.string.flip),
                 description = stringResource(R.string.flip_description),
                 onClick = controller::flip,
+                // Off while a preview is loading, so camera swaps cannot overlap.
+                enabled = !controller.previewLoading,
             )
         }
         // Three equal slots put the shutter in the middle of the screen.
@@ -366,6 +385,32 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+/** Black cover with a spinner, announced to screen readers, shown while [visible]. */
+@Composable
+private fun LoadingCover(visible: Boolean, modifier: Modifier = Modifier) {
+    val description = stringResource(R.string.camera_loading)
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(LOADING_FADE_MILLIS)),
+        exit = fadeOut(tween(LOADING_FADE_MILLIS)),
+        modifier = modifier,
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .semantics { liveRegion = LiveRegionMode.Polite; contentDescription = description },
+        ) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = LoadingIndicatorStroke,
+                modifier = Modifier.size(LoadingIndicatorSize),
+            )
+        }
+    }
+}
+
 /** Focus indicator: white while searching, green once autofocus has locked on. Small so it never hides the subject. */
 @Composable
 private fun FocusRing(focused: Boolean, modifier: Modifier = Modifier) {
@@ -388,12 +433,16 @@ private fun ControlButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     description: String? = null,
+    enabled: Boolean = true,
 ) {
     FilledTonalButton(
         onClick = onClick,
+        enabled = enabled,
         colors = ButtonDefaults.filledTonalButtonColors(
             containerColor = Color.White.copy(alpha = 0.16f),
             contentColor = Color.White,
+            disabledContainerColor = Color.White.copy(alpha = DISABLED_CONTAINER_ALPHA),
+            disabledContentColor = Color.White.copy(alpha = DISABLED_CONTENT_ALPHA),
         ),
         contentPadding = PaddingValues(horizontal = 12.dp),
         modifier = if (description == null) modifier else modifier.semantics { contentDescription = description },

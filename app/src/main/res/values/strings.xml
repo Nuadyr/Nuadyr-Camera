@@ -8,6 +8,7 @@
     <string name="flash_on">Flash on</string>
     <string name="flash_description">Flash</string>
     <string name="shutter">Take photo</string>
+    <string name="camera_loading">Loading camera</string>
 
     <string name="timer_off">Timer off</string>
     <string name="timer_seconds">Timer %1$d s</string>

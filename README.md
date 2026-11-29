@@ -48,7 +48,7 @@ The app is portrait-only (CameraKit reads the display rotation once, when the pr
 
 A live viewfinder with a bottom bar:
 
-- **Flip** (left): switch between front and rear camera.
+- **Flip** (left): switch between front and rear camera. While a camera is opening (app start, resume, or after a flip) a black cover with a spinner hides the viewfinder and Flip is disabled until that camera's preview has delivered its first frame, so swaps cannot overlap. The controls under the cover stay usable.
 - **Flash** (right): toggles flash off/on. On a rear camera it is shown only while the camera reports flash hardware; CameraKit's Camera2 backend supports off and on only. On the front camera it becomes **Screen flash**: the screen turns white at full brightness for about 0.4 s before the photo (brightness is restored afterwards).
 - **Shutter** (middle of the screen): take a photo (disabled while one is being saved). The volume keys always take a photo too; held keys do not repeat, and there is no setting for it.
 - **Exposure** (row above the options, shown only when the camera has a range): a slider in the camera's own EV steps, and a button showing the EV that resets it to 0. It resets to 0 when you flip cameras and is not kept between launches.
