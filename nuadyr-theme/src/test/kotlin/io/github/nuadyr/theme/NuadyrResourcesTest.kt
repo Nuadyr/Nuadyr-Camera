@@ -18,7 +18,7 @@ class NuadyrResourcesTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
 
     private fun resourceNames(type: Class<*>): List<String> =
-        type.fields.filter { Modifier.isStatic(it.modifier) }.map { it.name }
+        type.fields.filter { Modifier.isStatic(it.modifiers) }.map { it.name }
 
     // ---- naming ---------------------------------------------------------------------------
 
