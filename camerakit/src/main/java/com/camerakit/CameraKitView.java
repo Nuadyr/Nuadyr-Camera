@@ -228,6 +228,7 @@ public class CameraKitView extends GestureLayout {
     private int mFacing;
     private int mFlash;
     private int mExposureCompensation;
+    private float mZoomStop = 1f;
     private int mFocus;
     private float mZoomFactor;
     private int mSensorPreset;
@@ -476,6 +477,7 @@ public class CameraKitView extends GestureLayout {
 
         setFlash(mFlash);
         setExposureCompensation(mExposureCompensation);
+        setZoomStop(mZoomStop);
         setImageMegaPixels(mImageMegaPixels);
 
         cameraFacing = getFacing() == CameraKit.FACING_BACK ? CameraFacing.BACK : CameraFacing.FRONT;
@@ -804,6 +806,27 @@ public class CameraKitView extends GestureLayout {
 
     public int getExposureCompensation() {
         return mExposureCompensation;
+    }
+
+    /**
+     * Move to the lens stop closest to {@code ratio}. Stops are the real lenses of the open camera (see
+     * {@link #getZoomStops()}); the camera is only ever asked for one of them, so the picture is never a sensor crop.
+     * It is kept across camera restarts and resolved against the camera that is open.
+     */
+    public void setZoomStop(float ratio) {
+        mZoomStop = ratio;
+        mCameraPreview.setZoomStop(ratio);
+    }
+
+    /** @return the stop last asked for with {@link #setZoomStop(float)}; 1 by default */
+    public float getZoomStop() {
+        return mZoomStop;
+    }
+
+    /** @return the lens stops of the open camera, ascending (for example 0.5, 1, 3); just 1 when it has one lens */
+    @NonNull
+    public float[] getZoomStops() {
+        return mCameraPreview.getZoomStops();
     }
 
     /** @return the lowest index; 0 before the camera has opened or when it has no exposure compensation */

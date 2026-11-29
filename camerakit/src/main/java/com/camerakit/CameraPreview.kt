@@ -230,6 +230,13 @@ class CameraPreview : FrameLayout, CameraEvents {
     /** EV per index step, or 0 when exposure compensation is unsupported. */
     fun getExposureCompensationStep(): Float = attributes?.exposureCompensationStep ?: 0f
 
+    fun setZoomStop(ratio: Float) {
+        cameraApi.setZoomStop(ratio)
+    }
+
+    /** Lens stops of the open camera, ascending; just 1x before it opens or when it has one lens. */
+    fun getZoomStops(): FloatArray = attributes?.zoomStops ?: floatArrayOf(1f)
+
     fun getExtension(): CameraExtension? {
         return selectedExtension
     }

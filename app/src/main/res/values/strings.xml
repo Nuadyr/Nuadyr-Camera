@@ -23,6 +23,8 @@
     <string name="ev_value">EV %1$+.1f</string>
     <string name="ev_reset_description">Exposure %1$s. Tap to reset to zero</string>
     <string name="ev_slider_description">Exposure compensation</string>
+    <string name="zoom_stop_whole">%1$d×</string>
+    <string name="zoom_stop_fraction">%1$.1f×</string>
     <string name="level_degrees">%1$.1f°</string>
 
     <string name="photo_saved">Saved to Pictures/Nuadyr Camera</string>

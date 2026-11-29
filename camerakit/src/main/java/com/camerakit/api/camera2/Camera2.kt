@@ -96,6 +96,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // The binned readout of the open camera (see BinnedStream): sizes are limited to it.
     private var binnedStream: BinnedStream = BinnedStream.UNKNOWN
 
+    // The lens stops of the open camera (see ZoomStops) and the ratio the app asked for. The ratio is kept across
+    // preview restarts and is resolved to the closest stop whenever it is applied, so the camera is only ever sent a
+    // stop and never a cropped ratio.
+    private var zoomStops: ZoomStops = ZoomStops.SINGLE
+    private var zoomRatio = ZoomStops.MAIN_RATIO
+
+    // The physical lens that last reported itself active; only used to log a lens change.
+    private var lastActivePhysicalId: String? = null
+
     // Low light still assist (see LowLightAssist). It decides when a dark shot is taken and which frame of a short
     // burst is kept; it never changes what a frame contains. The gyroscope is only listened to while a dark shot
     // waits for the phone to settle.
@@ -137,6 +146,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         Log.i("Camera2", "Opening the $facing camera (id $cameraId)")
         val cameraCharacteristics = cameraManager.getCameraCharacteristics(cameraId)
         val binnedStream = cameraCharacteristics.getBinnedStream()
+        // Only the back camera has lenses to move between; the front camera stays at its single stop.
+        val zoomStops = if (facing == CameraFacing.BACK) {
+            cameraManager.getZoomStops(cameraId, cameraCharacteristics)
+        } else {
+            ZoomStops.SINGLE
+        }
         // Extensions are optional: a camera without any, or an OEM extension service that does not answer, just
         // leaves this empty and the regular session is used. The query is timed because it asks a vendor service.
         val extensionQueryStart = SystemClock.uptimeMillis()
@@ -145,7 +160,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 extensionCharacteristics?.getUsableExtensions() ?: emptyArray<CameraExtension>()
         Log.i("Camera2", "Extension query for the $facing camera took ${SystemClock.uptimeMillis() - extensionQueryStart} ms")
         cameraManager.whenDeviceAvailable(cameraId, cameraHandler) {
-            openDevice(cameraId, facing, cameraCharacteristics, binnedStream, extensionCharacteristics, extensions)
+            openDevice(cameraId, facing, cameraCharacteristics, binnedStream, zoomStops, extensionCharacteristics, extensions)
         }
     }
 
@@ -153,13 +168,16 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                            facing: CameraFacing,
                            cameraCharacteristics: CameraCharacteristics,
                            binnedStream: BinnedStream,
+                           zoomStops: ZoomStops,
                            extensionCharacteristics: CameraExtensionCharacteristics?,
                            extensions: Array<CameraExtension>) {
         try {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(cameraDevice: CameraDevice) {
-                    val cameraAttributes = Attributes(cameraCharacteristics, facing, extensions, binnedStream)
+                    val cameraAttributes = Attributes(cameraCharacteristics, facing, extensions, binnedStream, zoomStops)
                     this@Camera2.binnedStream = binnedStream
+                    this@Camera2.zoomStops = zoomStops
+                    lastActivePhysicalId = null
                     this@Camera2.cameraDevice = cameraDevice
                     this@Camera2.cameraAttributes = cameraAttributes
                     this@Camera2.cameraCharacteristics = cameraCharacteristics
@@ -208,6 +226,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         cameraCharacteristics = null
         extensionCharacteristics = null
         binnedStream = BinnedStream.UNKNOWN
+        zoomStops = ZoomStops.SINGLE
+        lastActivePhysicalId = null
         imageReader?.close()
         imageReader = null
         previewStarted = false
@@ -278,6 +298,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                             previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                             applyStabilization(previewRequestBuilder)
                             applyExposureCompensation(previewRequestBuilder)
+                            applyZoom(previewRequestBuilder)
 
                             captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
                             this.previewRequestBuilder = previewRequestBuilder
@@ -402,6 +423,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                     applyStabilization(previewBuilder, requestKeys)
                     applyExposureCompensation(previewBuilder, requestKeys)
+                    applyZoom(previewBuilder, requestKeys)
                     session.setRepeatingRequest(previewBuilder.build(), cameraExecutor, extensionCaptureCallback)
                     extensionPreviewBuilder = previewBuilder
                 } catch (e: Exception) {
@@ -624,6 +646,56 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     @Synchronized
+    override fun setZoomStop(ratio: Float) {
+        zoomRatio = ratio
+
+        // Re-send the running preview request so the viewfinder moves to the lens straight away. Later photos pick
+        // the stop up when their own request is built.
+        val previewRequestBuilder = previewRequestBuilder
+        val captureSession = captureSession
+        if (previewRequestBuilder != null && captureSession != null) {
+            try {
+                applyZoom(previewRequestBuilder)
+                captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
+            } catch (e: Exception) {
+                Log.e("Camera2", "Could not apply the zoom stop", e)
+            }
+        }
+
+        val extensionSession = extensionSession
+        val extensionPreviewBuilder = extensionPreviewBuilder
+        if (extensionSession != null && extensionPreviewBuilder != null) {
+            try {
+                applyZoom(extensionPreviewBuilder, extensionRequestKeys)
+                extensionSession.setRepeatingRequest(extensionPreviewBuilder.build(), cameraExecutor, extensionCaptureCallback)
+            } catch (e: Exception) {
+                Log.e("Camera2", "Could not apply the zoom stop to the extension preview", e)
+            }
+        }
+    }
+
+    /**
+     * Sets the zoom ratio on [builder] to the stop closest to the requested ratio. Nothing is set when the camera has
+     * a single lens (its default ratio is already 1x), or, for an extension session, when [supportedKeys] does not
+     * list the key (extension sessions reject keys outside it).
+     */
+    private fun applyZoom(builder: CaptureRequest.Builder, supportedKeys: Set<CaptureRequest.Key<*>>? = null) {
+        if (!zoomStops.hasChoice) return
+        if (supportedKeys != null && !supportedKeys.contains(CaptureRequest.CONTROL_ZOOM_RATIO)) return
+        builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomStops.nearest(zoomRatio))
+    }
+
+    /** Logs the physical lens the camera reports as active, when it changes: shows whether a stop reached its lens. */
+    private fun logActiveLens(result: CaptureResult) {
+        val active = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: return
+        if (active != lastActivePhysicalId) {
+            lastActivePhysicalId = active
+            Log.i("Camera2", "Active lens $active at zoom ${zoomStops.nearest(zoomRatio)}x " +
+                    "(the stop expects ${zoomStops.physicalIdOf(zoomRatio)})")
+        }
+    }
+
+    @Synchronized
     override fun capturePhoto(callback: (jpeg: ByteArray) -> Unit) {
         this.photoCallback = callback
         cancelBurst()
@@ -721,6 +793,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             })
             applyStillQuality(captureBuilder)
             applyExposureCompensation(captureBuilder)
+            applyZoom(captureBuilder)
 
             if (assistedShot) {
                 // The same request a single shot sends, fired up to LowLightAssist.BURST_FRAMES times.
@@ -1059,6 +1132,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             builder.setIfSupported(keys, CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
             applyStabilization(builder, keys)
             applyExposureCompensation(builder, keys)
+            applyZoom(builder, keys)
             session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
         } catch (e: Exception) {
             Log.e("Camera2", "Extension still capture failed", e)
@@ -1161,6 +1235,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private fun process(result: CaptureResult) {
             reportFocus(result)
             trackLowLight(result)
+            logActiveLens(result)
             when (captureState) {
                 STATE_PREVIEW -> {
                     val image = imageReader?.acquireLatestImage()
@@ -1281,7 +1356,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private class Attributes(cameraCharacteristics: CameraCharacteristics,
                              cameraFacing: CameraFacing,
                              cameraExtensions: Array<CameraExtension>,
-                             binnedStream: BinnedStream) : CameraAttributes {
+                             binnedStream: BinnedStream,
+                             zoomStops: ZoomStops) : CameraAttributes {
 
         override val facing: CameraFacing = cameraFacing
 
@@ -1299,6 +1375,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override val exposureCompensationRange: IntRange = cameraCharacteristics.getExposureCompensationRange()
 
         override val exposureCompensationStep: Float = cameraCharacteristics.getExposureCompensationStep()
+
+        override val zoomStops: FloatArray = zoomStops.ratios.toFloatArray()
 
     }
 

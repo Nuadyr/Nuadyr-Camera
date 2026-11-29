@@ -25,4 +25,10 @@ interface CameraAttributes {
     /** EV per index step (typically 1/3 or 1/2); 0 when exposure compensation is unsupported. */
     val exposureCompensationStep: Float
 
+    /**
+     * Zoom ratios at which the camera is on a real lens, ascending (for example 0.5, 1.0, 3.0). A camera with one lens
+     * has just 1.0. Only these ratios are ever requested, so zoom never falls between lenses as a sensor crop.
+     */
+    val zoomStops: FloatArray
+
 }

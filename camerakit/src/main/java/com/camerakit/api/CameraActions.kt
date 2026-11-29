@@ -31,6 +31,13 @@ interface CameraActions {
      */
     fun setExposureCompensation(index: Int)
 
+    /**
+     * Moves to the lens stop closest to [ratio] (see [CameraAttributes.zoomStops]). Anything between two stops is
+     * resolved to one of them, so the camera is never asked for a cropped ratio. It applies to the running preview and
+     * to later photos, and is kept across preview restarts.
+     */
+    fun setZoomStop(ratio: Float)
+
     fun capturePhoto(callback: (jpeg: ByteArray) -> Unit)
 
 

@@ -58,6 +58,11 @@ class ManagedCameraApi(private val delegate: CameraApi) : CameraApi by delegate 
     }
 
     @Synchronized
+    override fun setZoomStop(ratio: Float) {
+        cameraHandler.run { delegate.setZoomStop(ratio) }
+    }
+
+    @Synchronized
     override fun capturePhoto(callback: (jpeg: ByteArray) -> Unit) {
         cameraHandler.run { delegate.capturePhoto(callback) }
     }

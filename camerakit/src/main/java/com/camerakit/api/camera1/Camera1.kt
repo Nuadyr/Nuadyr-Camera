@@ -130,6 +130,11 @@ class Camera1(eventsDelegate: CameraEvents) :
         }
     }
 
+    // Camera1 has one lens stop: 1x, so there is nothing to move to.
+    @Synchronized
+    override fun setZoomStop(ratio: Float) {
+    }
+
     // Camera1 has no extension sessions; the regular session is always used.
     @Synchronized
     override fun setExtension(extension: CameraExtension?) {
@@ -181,6 +186,8 @@ class Camera1(eventsDelegate: CameraEvents) :
                 cameraParameters.minExposureCompensation..cameraParameters.maxExposureCompensation
 
         override val exposureCompensationStep: Float = cameraParameters.exposureCompensationStep
+
+        override val zoomStops: FloatArray = floatArrayOf(1f)
     }
 
 }

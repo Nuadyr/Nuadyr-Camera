@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +33,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,11 +66,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -95,11 +106,20 @@ private const val NO_COUNTDOWN = 0
 
 private const val BAR_SCRIM_ALPHA = 0.4f
 
+/** How far two fingers must spread (or close) to move one lens stop: a quarter of the starting distance. */
+private const val PINCH_STEP_SCALE = 1.25f
+
+private const val ZOOM_SELECTED_CONTAINER_ALPHA = 0.9f
+private const val ZOOM_IDLE_CONTAINER_ALPHA = 0.16f
+
 private const val DISABLED_CONTAINER_ALPHA = 0.08f
 private const val DISABLED_CONTENT_ALPHA = 0.5f
 
 /** Fade of the loading cover; short so a quick preview start does not flash a spinner for long. */
 private const val LOADING_FADE_MILLIS = 200
+
+/** Smallest side of a zoom stop button, the usual touch target size. */
+private val ZoomStopMinSize = 48.dp
 
 private val LoadingIndicatorSize = 48.dp
 private val LoadingIndicatorStroke = 4.dp
@@ -155,6 +175,7 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
     val scope = rememberCoroutineScope()
     val controller = remember { CameraController(context) }
     val settings = remember { CameraSettings(context) }
+    val hostView = LocalView.current
 
     var busy by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableIntStateOf(NO_COUNTDOWN) }
@@ -222,7 +243,18 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
     ScreenFlashBrightness(lit = screenFlashLit)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        AndroidView(factory = { controller.view }, modifier = Modifier.fillMaxSize())
+        AndroidView(
+            factory = { controller.view },
+            // A pinch jumps to the next lens and never rests between lenses. The gesture is only watched, not
+            // consumed, so taps and the rest of the viewfinder behave as before.
+            modifier = Modifier
+                .fillMaxSize()
+                .pinchBetweenStops { direction ->
+                    if (controller.stepZoom(direction)) {
+                        hostView.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
+                    }
+                },
+        )
 
         if (settings.gridOn) GridOverlay(modifier = Modifier.fillMaxSize())
         if (settings.levelOn) LevelOverlay(modifier = Modifier.fillMaxSize())
@@ -255,6 +287,18 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
         }
 
         Column(modifier = Modifier.align(Alignment.BottomCenter)) {
+            if (controller.zoomAvailable) {
+                ZoomStopBar(
+                    stops = controller.zoomStops,
+                    selected = controller.zoomStop,
+                    onSelect = { stop ->
+                        if (stop != controller.zoomStop) {
+                            controller.selectZoomStop(stop)
+                            hostView.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
+                        }
+                    },
+                )
+            }
             OptionsBar(settings = settings)
             ControlBar(
                 controller = controller,
@@ -334,6 +378,87 @@ private fun ControlBar(
         }
     }
 }
+
+/**
+ * Watches for a two-finger pinch and reports one step per [PINCH_STEP_SCALE] of spread: +1 when the fingers move
+ * apart (longer lens), -1 when they close (wider lens). Events are observed in the initial pass and never consumed.
+ */
+private fun Modifier.pinchBetweenStops(onStep: (direction: Int) -> Unit): Modifier = composed {
+    val currentOnStep by rememberUpdatedState(onStep)
+    pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var spread = 1f
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } >= 2) {
+                    spread *= event.calculateZoom()
+                    when {
+                        spread >= PINCH_STEP_SCALE -> {
+                            currentOnStep(+1)
+                            spread = 1f
+                        }
+                        spread <= 1f / PINCH_STEP_SCALE -> {
+                            currentOnStep(-1)
+                            spread = 1f
+                        }
+                    }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+}
+
+/** One button per lens (for example 0.5×, 1×, 3×): the single-finger way to do what pinching does. */
+@Composable
+private fun ZoomStopBar(stops: List<Float>, selected: Float, onSelect: (Float) -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = BAR_SCRIM_ALPHA))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .selectableGroup(),
+    ) {
+        stops.forEach { stop ->
+            val isSelected = stop == selected
+            val label = zoomLabel(stop)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = ZoomStopMinSize, minHeight = ZoomStopMinSize)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) {
+                            Color.White.copy(alpha = ZOOM_SELECTED_CONTAINER_ALPHA)
+                        } else {
+                            Color.White.copy(alpha = ZOOM_IDLE_CONTAINER_ALPHA)
+                        },
+                    )
+                    .selectable(selected = isSelected, role = Role.RadioButton, onClick = { onSelect(stop) })
+                    .padding(horizontal = 12.dp)
+                    .semantics { contentDescription = label },
+            ) {
+                Text(
+                    text = label,
+                    maxLines = 1,
+                    color = if (isSelected) Color.Black else Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+    }
+}
+
+/** 0.5 -> "0.5×", 3.0 -> "3×". */
+@Composable
+private fun zoomLabel(ratio: Float): String =
+    if (ratio == ratio.toInt().toFloat()) {
+        stringResource(R.string.zoom_stop_whole, ratio.toInt())
+    } else {
+        stringResource(R.string.zoom_stop_fraction, ratio)
+    }
 
 /** Timer and Grid (text buttons that state their setting) and Level (an icon-only switch). */
 @Composable

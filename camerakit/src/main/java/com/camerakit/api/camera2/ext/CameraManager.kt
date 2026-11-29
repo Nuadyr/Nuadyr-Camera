@@ -3,6 +3,7 @@ package com.camerakit.api.camera2.ext
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Handler
+import android.util.Log
 import androidx.annotation.RequiresApi
 import com.camerakit.type.CameraFacing
 
@@ -35,4 +36,32 @@ fun CameraManager.whenDeviceAvailable(targetCameraId: String, handler: Handler, 
             }
         }
     }, handler)
+}
+
+/** Diagonal of a 35 mm frame, the reference for an equivalent focal length. */
+private const val FULL_FRAME_DIAGONAL_MM = 43.27f
+
+/**
+ * The zoom stops of the camera [cameraId] (see [ZoomStops]). The lenses are the physical cameras behind it; a camera
+ * that is not a logical multi-camera, or whose physical cameras do not report a focal length and sensor size, has
+ * the single stop 1x.
+ */
+@RequiresApi(30)
+fun CameraManager.getZoomStops(cameraId: String, characteristics: CameraCharacteristics): ZoomStops {
+    val range = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: return ZoomStops.SINGLE
+    val lenses = characteristics.physicalCameraIds.mapNotNull { physicalId ->
+        runCatching { getCameraCharacteristics(physicalId) }.getOrNull()?.let { physical ->
+            val focalLength = physical.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+            val sensor = physical.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            if (focalLength == null || sensor == null || sensor.width <= 0f || sensor.height <= 0f) {
+                null
+            } else {
+                val diagonal = kotlin.math.hypot(sensor.width, sensor.height)
+                ZoomStops.Lens(physicalId, focalLength * FULL_FRAME_DIAGONAL_MM / diagonal)
+            }
+        }
+    }
+    val stops = ZoomStops.from(lenses, range.lower, range.upper)
+    Log.i("Camera2", "Camera $cameraId zoom stops ${stops.ratios} on lenses ${stops.physicalIds}")
+    return stops
 }

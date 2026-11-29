@@ -15,11 +15,15 @@ import com.camerakit.type.CameraFlash
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 private const val LOG_TAG = "NuadyrCamera"
 
 /** Photo size CameraKit aims for (its own default is 2 MP). It picks the closest size the camera offers. */
 private const val IMAGE_MEGAPIXELS = 12f
+
+/** The main lens, and the only stop of a camera with one lens. */
+private const val MAIN_ZOOM = 1f
 
 /**
  * CameraKit never calls back when a capture fails, so a capture that takes longer than this is given up on. A dark
@@ -101,6 +105,21 @@ class CameraController(context: Context) {
 
     val evValue: Float get() = evIndex * evStep
 
+    /**
+     * The lenses of the active camera as zoom ratios (for example 0.5, 1, 3), ascending. Zoom only ever rests on one
+     * of these, so it is always an optical lens and never a sensor crop. A single entry means there is nothing to
+     * switch to. Re-read whenever a camera opens, so it changes with [flip].
+     */
+    var zoomStops by mutableStateOf(listOf(MAIN_ZOOM))
+        private set
+
+    /** The stop the camera is on; always one of [zoomStops]. */
+    var zoomStop by mutableFloatStateOf(MAIN_ZOOM)
+        private set
+
+    /** False for cameras with one lens, so the stop selector is hidden and pinching does nothing. */
+    val zoomAvailable: Boolean get() = zoomStops.size > 1
+
     val view: CameraKitView = CameraKitView(context).apply {
         setImageMegaPixels(IMAGE_MEGAPIXELS)
         // CameraKitView keeps the last flash mode in a static field, so start from a known state.
@@ -163,12 +182,32 @@ class CameraController(context: Context) {
         view.setExposureCompensation(clamped)
     }
 
+    /** Moves to the stop closest to [ratio]. */
+    fun selectZoomStop(ratio: Float) {
+        val stop = zoomStops.minByOrNull { abs(it - ratio) } ?: return
+        if (stop == zoomStop) return
+        zoomStop = stop
+        view.setZoomStop(stop)
+    }
+
+    /** Moves one stop longer (+1) or wider (-1). Returns false at the end of the range, where nothing moved. */
+    fun stepZoom(direction: Int): Boolean {
+        val target = zoomStops.indexOf(zoomStop) + direction
+        if (target !in zoomStops.indices) return false
+        selectZoomStop(zoomStops[target])
+        return true
+    }
+
     fun flip() {
         // The button is disabled while loading; this also drops a second tap that lands before it redraws.
         if (previewLoading) return
         // The other camera has its own exposure range; start it at zero.
         evIndex = 0
         view.setExposureCompensation(evIndex)
+        // The other camera has its own lenses; start it on the main one.
+        zoomStop = MAIN_ZOOM
+        zoomStops = listOf(MAIN_ZOOM)
+        view.setZoomStop(MAIN_ZOOM)
         // The other camera may have no flash; flash support is re-read once it has opened.
         applyFlash(false)
         flashAvailable = false
@@ -200,6 +239,9 @@ class CameraController(context: Context) {
         evStep = view.exposureCompensationStep
         evIndex = evIndex.coerceIn(evMin, evMax)
         view.setExposureCompensation(evIndex)
+        zoomStops = view.zoomStops.toList().ifEmpty { listOf(MAIN_ZOOM) }
+        zoomStop = zoomStops.minBy { abs(it - zoomStop) }
+        view.setZoomStop(zoomStop)
         extensions = view.supportedExtensions.toList()
     }
 
