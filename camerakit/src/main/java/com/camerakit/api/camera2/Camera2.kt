@@ -233,6 +233,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val cameraDevice = cameraDevice
         val imageReader = imageReader
         if (cameraDevice != null && imageReader != null) {
+            // Every new session reports its own first frame through onPreviewStarted. The flag is otherwise only
+            // cleared by stopPreview / release, so a second startPreview on a running preview (for instance a
+            // resume that was queued twice while the camera opened) would never report, and the caller would wait
+            // for it until its timeout and then call a working preview failed.
+            previewStarted = false
             val surface = Surface(surfaceTexture)
             val extension = requestedExtension
             if (extension != null &&

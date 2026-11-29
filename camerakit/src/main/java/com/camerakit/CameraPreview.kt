@@ -82,6 +82,11 @@ class CameraPreview : FrameLayout, CameraEvents {
     private var surfaceTexture: CameraSurfaceTexture? = null
     private var attributes: CameraAttributes? = null
 
+    // The surface texture the current preview session was started on; null while no preview is started. A new GL
+    // surface brings a new texture, which is why identity (not just the preview state) decides whether to restart.
+    @Volatile
+    private var previewingTexture: CameraSurfaceTexture? = null
+
     private val cameraSurfaceView: CameraSurfaceView = CameraSurfaceView(context)
 
     private val cameraDispatcher: CoroutineDispatcher = newSingleThreadContext("CAMERA")
@@ -141,15 +146,32 @@ class CameraPreview : FrameLayout, CameraEvents {
         GlobalScope.launch(cameraDispatcher) {
             runBlocking {
                 lifecycleState = LifecycleState.RESUMED
+                // resume() is called by the lifecycle and again when the surface becomes ready. While the camera is
+                // still opening (the first launch) both calls queue up behind it and both find a surface, so the
+                // second one would restart a preview that is already running.
+                if (isPreviewRunningOn(surfaceTexture)) return@runBlocking
                 try {
                     withTimeout(PREVIEW_TIMEOUT_MILLIS) { startPreview() }
                 } catch (e: CameraNotReadyException) {
                     // camera or surface not ready, wait.
+                } catch (e: TimeoutCancellationException) {
+                    if (cameraState == CameraState.PREVIEW_STARTED) {
+                        // Frames did arrive after this call began, so the preview works; only this call's own
+                        // "started" signal was missed. Calling that a failure would cover a working viewfinder.
+                        Log.w(TAG, "The $cameraFacing preview is running; ignoring a late start timeout")
+                    } else {
+                        reportError("The $cameraFacing preview did not start", e)
+                    }
                 } catch (e: Exception) {
                     reportError("The $cameraFacing preview did not start", e)
                 }
             }
         }
+    }
+
+    /** True when the preview already delivers frames to [texture], so there is nothing to start. */
+    private fun isPreviewRunningOn(texture: CameraSurfaceTexture?): Boolean {
+        return texture != null && texture === previewingTexture && cameraState == CameraState.PREVIEW_STARTED
     }
 
     private fun reportError(message: String, cause: Throwable) {
@@ -325,6 +347,7 @@ class CameraPreview : FrameLayout, CameraEvents {
         val attributes = attributes
         if (surfaceTexture != null && attributes != null) {
             cameraState = CameraState.PREVIEW_STARTING
+            previewingTexture = surfaceTexture
 
             previewOrientation = when (cameraFacing) {
                 CameraFacing.BACK -> (attributes.sensorOrientation - displayOrientation + 360) % 360
@@ -374,11 +397,13 @@ class CameraPreview : FrameLayout, CameraEvents {
     }
 
     private fun stopPreview() {
+        previewingTexture = null
         cameraState = CameraState.PREVIEW_STOPPING
         cameraApi.stopPreview()
     }
 
     private fun closeCamera() {
+        previewingTexture = null
         cameraState = CameraState.CAMERA_CLOSING
         cameraApi.release()
     }
