@@ -72,7 +72,7 @@ class CameraController(context: Context) {
 
     fun toggleFlash() {
         if (!flashAvailable) return
-        setFlashOn(!flashOn)
+        applyFlash(!flashOn)
     }
 
     /**
@@ -86,7 +86,7 @@ class CameraController(context: Context) {
 
     fun flip() {
         // The other camera may have no flash; flash support is re-read once it has opened.
-        setFlashOn(false)
+        applyFlash(false)
         flashAvailable = false
         focused = false
         view.toggleFacing()
@@ -101,7 +101,7 @@ class CameraController(context: Context) {
         }
     }
 
-    private fun setFlashOn(on: Boolean) {
+    private fun applyFlash(on: Boolean) {
         flashOn = on
         view.setFlash(if (on) CameraKit.FLASH_ON else CameraKit.FLASH_OFF)
     }
@@ -116,6 +116,6 @@ class CameraController(context: Context) {
         // so ask for the modes themselves. The Camera2 backend can only fire the flash as FLASH_ON.
         val modes = view.supportedFlashTypes
         flashAvailable = modes != null && modes.contains(CameraFlash.ON)
-        if (!flashAvailable && flashOn) setFlashOn(false)
+        if (!flashAvailable && flashOn) applyFlash(false)
     }
 }
