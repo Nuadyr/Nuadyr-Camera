@@ -94,6 +94,9 @@ private const val BAR_SCRIM_ALPHA = 0.4f
 /** Autofocus can flip between focused and searching quickly; wait this long before bringing the controls back. */
 private const val CONTROLS_RETURN_DELAY_MILLIS = 400L
 
+/** The controls only go away once focus has held this long without a break, so they do not vanish at every blink. */
+private const val CONTROLS_HIDE_DELAY_MILLIS = 1_000L
+
 internal val FocusGreen = Color(0xFF34C759)
 
 /** A short message shown over the viewfinder. The id makes the same text show again when repeated. */
@@ -151,10 +154,12 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
     var screenFlashLit by remember { mutableStateOf(false) }
     var shotJob by remember { mutableStateOf<Job?>(null) }
 
-    // Once autofocus is green only the shutter stays; the other controls return shortly after focus is lost.
+    // Once autofocus has stayed green for a second only the shutter stays; the other controls return shortly after
+    // focus is lost. Losing focus restarts the wait, so only continuous focus hides them.
     var controlsHidden by remember { mutableStateOf(false) }
     LaunchedEffect(controller.focused) {
         if (controller.focused) {
+            delay(CONTROLS_HIDE_DELAY_MILLIS)
             controlsHidden = true
         } else {
             delay(CONTROLS_RETURN_DELAY_MILLIS)
@@ -213,10 +218,10 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
         }
     }
 
-    // Volume keys act as the shutter only while the setting is on and this screen is showing.
+    // The volume keys are the shutter whenever this screen is showing; there is no setting for it.
     val currentShutter by rememberUpdatedState(takePhoto)
-    DisposableEffect(shutterKeys, settings.volumeShutter) {
-        shutterKeys.onPress = if (settings.volumeShutter) ({ currentShutter() }) else null
+    DisposableEffect(shutterKeys) {
+        shutterKeys.onPress = { currentShutter() }
         onDispose { shutterKeys.onPress = null }
     }
 
@@ -286,8 +291,8 @@ private fun CameraLifecycle(controller: CameraController) {
 }
 
 /**
- * Flip, Flash (only when the active camera has one) and Shutter. While [controlsHidden] only the shutter remains,
- * in the same place, so it never moves under the thumb.
+ * Flip, Shutter (in the middle) and Flash (only when the active camera has one). While [controlsHidden] only the
+ * shutter remains, in the same place, so it never moves under the thumb.
  */
 @Composable
 private fun ControlBar(
@@ -321,6 +326,8 @@ private fun ControlBar(
                 )
             }
         }
+        // Three equal slots put the shutter in the middle of the screen.
+        Slot { ShutterButton(busy = busy, onClick = onShutter) }
         // The slot stays reserved when there is no flash, so the other controls do not jump around.
         Slot {
             AnimatedVisibility(visible = controller.flashControlVisible && !controlsHidden) {
@@ -331,11 +338,10 @@ private fun ControlBar(
                 )
             }
         }
-        Slot { ShutterButton(busy = busy, onClick = onShutter) }
     }
 }
 
-/** Timer, Grid, Level and Volume-key toggles. Each label states the current setting. */
+/** Timer and Grid (text buttons that state their setting) and Level (an icon-only switch). */
 @Composable
 private fun OptionsBar(settings: CameraSettings) {
     Row(
@@ -362,19 +368,7 @@ private fun OptionsBar(settings: CameraSettings) {
             )
         }
         Slot {
-            ControlButton(
-                label = stringResource(if (settings.levelOn) R.string.level_on else R.string.level_off),
-                onClick = settings::toggleLevel,
-            )
-        }
-        Slot {
-            ControlButton(
-                label = stringResource(if (settings.volumeShutter) R.string.volume_on else R.string.volume_off),
-                description = stringResource(
-                    if (settings.volumeShutter) R.string.volume_on_description else R.string.volume_off_description,
-                ),
-                onClick = settings::toggleVolumeShutter,
-            )
+            LevelButton(on = settings.levelOn, onToggle = settings::toggleLevel)
         }
     }
 }

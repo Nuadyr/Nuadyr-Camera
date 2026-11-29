@@ -13,12 +13,8 @@
     <string name="timer_seconds">Timer %1$d s</string>
     <string name="grid_on">Grid on</string>
     <string name="grid_off">Grid off</string>
-    <string name="level_on">Level on</string>
-    <string name="level_off">Level off</string>
-    <string name="volume_on">Volume on</string>
-    <string name="volume_off">Volume off</string>
-    <string name="volume_on_description">Volume keys take a photo: on</string>
-    <string name="volume_off_description">Volume keys take a photo: off</string>
+    <string name="level">Level</string>
+    <string name="level_tooltip">Horizon line turns green when your phone is straight.</string>
     <string name="screen_flash_on">Screen flash on</string>
     <string name="screen_flash_off">Screen flash off</string>
     <string name="screen_flash_description">Front camera: light the screen white while taking the photo</string>

@@ -12,7 +12,6 @@ private const val PREFS_NAME = "camera_settings"
 private const val KEY_TIMER = "timer_seconds"
 private const val KEY_GRID = "grid_on"
 private const val KEY_LEVEL = "level_on"
-private const val KEY_VOLUME_SHUTTER = "volume_shutter"
 
 /** Self-timer lengths in seconds; [TIMER_OFF] takes the photo at once. */
 const val TIMER_OFF = 0
@@ -29,11 +28,8 @@ class CameraSettings(context: Context) {
     var gridOn by mutableStateOf(prefs.getBoolean(KEY_GRID, false))
         private set
 
-    var levelOn by mutableStateOf(prefs.getBoolean(KEY_LEVEL, false))
-        private set
-
-    /** Hardware volume keys take the photo. */
-    var volumeShutter by mutableStateOf(prefs.getBoolean(KEY_VOLUME_SHUTTER, true))
+    /** On until the user switches it off; a choice already saved is kept. */
+    var levelOn by mutableStateOf(prefs.getBoolean(KEY_LEVEL, true))
         private set
 
     fun cycleTimer() {
@@ -49,10 +45,5 @@ class CameraSettings(context: Context) {
     fun toggleLevel() {
         levelOn = !levelOn
         prefs.edit { putBoolean(KEY_LEVEL, levelOn) }
-    }
-
-    fun toggleVolumeShutter() {
-        volumeShutter = !volumeShutter
-        prefs.edit { putBoolean(KEY_VOLUME_SHUTTER, volumeShutter) }
     }
 }
