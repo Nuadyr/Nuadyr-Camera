@@ -547,10 +547,28 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun setPhotoSize(size: CameraSize) {
         requestedPhotoSize = size
+        val previous = imageReader
+        if (previous != null && previous.width == size.width && previous.height == size.height) {
+            // Every preview start asks for the size again. Keep the reader instead of leaking a new one each time,
+            // but drop any JPEG still waiting in it: a fresh reader started empty, and a stale photo must not be
+            // handed to the next shot.
+            try {
+                while (true) {
+                    (previous.acquireLatestImage() ?: break).close()
+                }
+            } catch (e: Exception) {
+                Log.w("Camera2", "Could not drain the photo reader", e)
+            }
+            return
+        }
+
         val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
         // Does nothing outside a burst: a single shot is still collected by the preview callback.
         reader.setOnImageAvailableListener({ onStillImageAvailable(it) }, cameraHandler)
         this.imageReader = reader
+        // A different size replaces the reader. Close the old one (its buffers are native memory the garbage
+        // collector does not see); the session that used it is replaced by the preview start that follows.
+        previous?.close()
     }
 
     @Synchronized
