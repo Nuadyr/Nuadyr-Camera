@@ -19,7 +19,6 @@ import com.camerakit.type.CameraSize
  *     stream here is configured for the maximum-resolution mode, so the full readout cannot be reached.
  *  3. Never empty: [limit] always leaves at least one size when it is given any, so the filter can never remove the
  *     last way to take a photo.
- *  4. Proof: the pixel mode each result reports is checked (see `verifyBinned` in Camera2).
  *
  * @param activeArray the binned array, or null when the camera does not report one (no filtering is done then)
  * @param fullResolution the full-resolution array, or null when the camera has no such mode

@@ -104,13 +104,6 @@ fun CameraCharacteristics.supportsSensorPixelMode(): Boolean {
     return availableCaptureRequestKeys.contains(CaptureRequest.SENSOR_PIXEL_MODE)
 }
 
-/** True when the camera has the Android 15 low light boost auto-exposure mode. */
-@RequiresApi(35)
-fun CameraCharacteristics.supportsLowLightBoost(): Boolean {
-    return supportsMode(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES,
-            CameraMetadata.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY)
-}
-
 /** The first mode in [preferred] this camera lists for [key], or null when it lists none of them. */
 @RequiresApi(21)
 fun CameraCharacteristics.firstSupportedMode(key: CameraCharacteristics.Key<IntArray>, vararg preferred: Int): Int? {
