@@ -1,6 +1,10 @@
 pluginManagement {
     repositories {
         google()
+        // Google's mirror of Maven Central, tried first. repo.maven.apache.org answers 429 (Too Many Requests) to the
+        // shared GitHub runner addresses now and then, which fails the whole build. A module the mirror lacks (404)
+        // still falls through to mavenCentral().
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal()
     }
@@ -11,6 +15,8 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // Same Maven Central mirror as in pluginManagement above.
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         // JpegKit (CameraKit's JPEG helper) was only ever published to the now-defunct jcenter; JitPack builds it from source.
         maven("https://jitpack.io") {
