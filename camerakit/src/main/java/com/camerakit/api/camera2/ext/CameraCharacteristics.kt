@@ -42,7 +42,7 @@ fun CameraCharacteristics.getPhotoSizes(): Array<CameraSize> {
 @RequiresApi(21)
 fun CameraCharacteristics.getFlashes(): Array<CameraFlash> {
     val flashSupported = get(CameraCharacteristics.FLASH_INFO_AVAILABLE)
-    if (flashSupported) {
+    if (flashSupported == true) {
         return arrayOf(CameraFlash.OFF, CameraFlash.ON, CameraFlash.AUTO, CameraFlash.TORCH)
     } else {
         return emptyArray()
