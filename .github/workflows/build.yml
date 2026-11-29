@@ -1,0 +1,110 @@
+name: Build release APK
+
+# Builds and signs the release APK. No debug build.
+#
+# Run it from the Actions tab (Build release APK > Run workflow), or push a tag such as v1.0.0
+# to also attach the APK to a GitHub release.
+#
+# Signing uses these repository secrets when they exist:
+#   KEYSTORE_BASE64    the .jks or .p12 file, base64 encoded
+#   KEYSTORE_PASSWORD  keystore password
+#   KEY_ALIAS          key alias
+#   KEY_PASSWORD       key password
+# Without them the APK is signed with a throw-away key so it still installs, but a later build
+# signed with a different key cannot update it. Add the secrets once you want a stable key.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # One build on a throw-away runner: a daemon would only hold memory.
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  release:
+    name: Build and sign release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # only used to attach the APK to a release on tag pushes
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: gradle/actions/wrapper-validation@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Only main writes the cache, so tag and manual runs cannot poison it.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Build release APK
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Sign APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner"
+          UNSIGNED="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          KEYSTORE="$RUNNER_TEMP/release.jks"
+
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          else
+            echo "::warning::No signing secrets found. Signing with a throw-away key, so this APK cannot update an install signed with a different key."
+            export KEYSTORE_PASSWORD="$(openssl rand -hex 16)"
+            export KEY_ALIAS="throwaway"
+            export KEY_PASSWORD="$KEYSTORE_PASSWORD"
+            keytool -genkeypair -keystore "$KEYSTORE" -storetype PKCS12 \
+              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 4096 -validity 10000 \
+              -dname "CN=Nuadyr Camera throw-away key"
+          fi
+
+          mkdir -p dist
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass env:KEY_PASSWORD \
+            --out dist/nuadyr-camera-release.apk \
+            "$UNSIGNED"
+          "$APKSIGNER" verify --verbose dist/nuadyr-camera-release.apk
+
+          rm -f "$KEYSTORE"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuadyr-camera-release
+          path: dist/nuadyr-camera-release.apk
+          if-no-files-found: error
+
+      - name: Attach APK to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --generate-notes
+          gh release upload "$TAG" dist/nuadyr-camera-release.apk --clobber
