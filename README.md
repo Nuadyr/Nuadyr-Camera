@@ -52,12 +52,12 @@ A live viewfinder with a bottom bar:
 - **Flash** (right): toggles flash off/on. On a rear camera it is shown only while the camera reports flash hardware; CameraKit's Camera2 backend supports off and on only. On the front camera it becomes **Screen flash**: the screen turns white at full brightness for about 0.4 s before the photo (brightness is restored afterwards).
 - **Shutter** (middle of the screen): take a photo (disabled while one is being saved). The volume keys always take a photo too; held keys do not repeat, and there is no setting for it.
 - **Exposure** (row above the options, shown only when the camera has a range): a slider in the camera's own EV steps, and a button showing the EV that resets it to 0. It resets to 0 when you flip cameras and is not kept between launches.
-- **Options row** (above the bar, hidden with the other controls while focus is green; every choice is remembered):
+- **Options row** (above the bar; every choice is remembered):
   - **Timer**: off, 3 s or 10 s. A big countdown shows; the Shutter (or a volume key) cancels it.
   - **Grid**: rule-of-thirds lines.
   - **Level** (icon-only, a spirit level; on by default, struck through when off): horizon line from the gravity sensor (no permission). It turns green within 1 degree and shows the angle as text; hidden when the phone lies flat. Press and hold the icon for a short tooltip with its name and what it does.
 
-A **focus ring** sits in the middle of the viewfinder: white while autofocus is searching, **green** once it has locked on. Once it has stayed green for 1 s without a break, everything except the Shutter is hidden (Flip, Flash and the bar background); the Shutter stays exactly where it is. The controls come back about 0.4 s after focus is lost. Fixed-focus cameras (typically the front one) never report focus, so their controls are never hidden.
+A **focus ring** sits in the middle of the viewfinder: white while autofocus is searching, **green** once it has locked on. It is only an indicator: the controls never hide or change when focus locks. Fixed-focus cameras (typically the front one) never report focus, so their ring stays white.
 
 There are no other modes: no immersive bars, screen pinning or back-swallowing; the system bars and Back behave normally.
 

@@ -91,12 +91,6 @@ private const val NO_COUNTDOWN = 0
 
 private const val BAR_SCRIM_ALPHA = 0.4f
 
-/** Autofocus can flip between focused and searching quickly; wait this long before bringing the controls back. */
-private const val CONTROLS_RETURN_DELAY_MILLIS = 400L
-
-/** The controls only go away once focus has held this long without a break, so they do not vanish at every blink. */
-private const val CONTROLS_HIDE_DELAY_MILLIS = 1_000L
-
 internal val FocusGreen = Color(0xFF34C759)
 
 /** A short message shown over the viewfinder. The id makes the same text show again when repeated. */
@@ -153,19 +147,6 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
     var secondsLeft by remember { mutableIntStateOf(NO_COUNTDOWN) }
     var screenFlashLit by remember { mutableStateOf(false) }
     var shotJob by remember { mutableStateOf<Job?>(null) }
-
-    // Once autofocus has stayed green for a second only the shutter stays; the other controls return shortly after
-    // focus is lost. Losing focus restarts the wait, so only continuous focus hides them.
-    var controlsHidden by remember { mutableStateOf(false) }
-    LaunchedEffect(controller.focused) {
-        if (controller.focused) {
-            delay(CONTROLS_HIDE_DELAY_MILLIS)
-            controlsHidden = true
-        } else {
-            delay(CONTROLS_RETURN_DELAY_MILLIS)
-            controlsHidden = false
-        }
-    }
 
     var notice by remember { mutableStateOf<Notice?>(null) }
 
@@ -253,13 +234,10 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
         }
 
         Column(modifier = Modifier.align(Alignment.BottomCenter)) {
-            AnimatedVisibility(visible = !controlsHidden) {
-                OptionsBar(settings = settings)
-            }
+            OptionsBar(settings = settings)
             ControlBar(
                 controller = controller,
                 busy = busy && secondsLeft == NO_COUNTDOWN,
-                controlsHidden = controlsHidden,
                 onShutter = takePhoto,
             )
         }
@@ -290,19 +268,14 @@ private fun CameraLifecycle(controller: CameraController) {
     }
 }
 
-/**
- * Flip, Shutter (in the middle) and Flash (only when the active camera has one). While [controlsHidden] only the
- * shutter remains, in the same place, so it never moves under the thumb.
- */
+/** Flip, Shutter (in the middle) and Flash (only when the active camera has one). */
 @Composable
 private fun ControlBar(
     controller: CameraController,
     busy: Boolean,
-    controlsHidden: Boolean,
     onShutter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scrim by animateColorAsState(Color.Black.copy(alpha = if (controlsHidden) 0f else BAR_SCRIM_ALPHA), label = "scrim")
     val flashLabel = when {
         controller.isFront && controller.screenFlashOn -> R.string.screen_flash_on
         controller.isFront -> R.string.screen_flash_off
@@ -313,24 +286,22 @@ private fun ControlBar(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .background(scrim)
+            .background(Color.Black.copy(alpha = BAR_SCRIM_ALPHA))
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 20.dp),
     ) {
         Slot {
-            AnimatedVisibility(visible = !controlsHidden) {
-                ControlButton(
-                    label = stringResource(R.string.flip),
-                    description = stringResource(R.string.flip_description),
-                    onClick = controller::flip,
-                )
-            }
+            ControlButton(
+                label = stringResource(R.string.flip),
+                description = stringResource(R.string.flip_description),
+                onClick = controller::flip,
+            )
         }
         // Three equal slots put the shutter in the middle of the screen.
         Slot { ShutterButton(busy = busy, onClick = onShutter) }
         // The slot stays reserved when there is no flash, so the other controls do not jump around.
         Slot {
-            AnimatedVisibility(visible = controller.flashControlVisible && !controlsHidden) {
+            AnimatedVisibility(visible = controller.flashControlVisible) {
                 ControlButton(
                     label = stringResource(flashLabel),
                     description = if (controller.isFront) stringResource(R.string.screen_flash_description) else null,
