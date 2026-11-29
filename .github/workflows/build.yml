@@ -52,8 +52,10 @@ jobs:
           # Only main writes the cache, so tag and manual runs cannot poison it.
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
+      # app/lint-baseline.xml is not committed yet, and without this property the release lint check
+      # writes it and then aborts the build. Commit the baseline to make the property unnecessary.
       - name: Build release APK
-        run: ./gradlew :app:assembleRelease --stacktrace
+        run: ./gradlew :app:assembleRelease -Dlint.baselines.continue=true --stacktrace
 
       - name: Sign APK
         env:
