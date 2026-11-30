@@ -66,6 +66,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // Camera extensions. `requestedExtension` is what the app asked for; an extension session is only built when the
     // open camera advertises it and its sizes fit the viewfinder. In every other case the regular session above runs.
     private var requestedExtension: CameraExtension? = null
+
+    // The surface the running preview draws to, kept so the preview can be restarted with the requested extension
+    // once the lens calibration is done (no extension session is built before that).
+    private var previewSurfaceTexture: SurfaceTexture? = null
     private var extensionCharacteristics: CameraExtensionCharacteristics? = null
 
     @Volatile
@@ -118,6 +122,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var calibration: LensCalibration? = null
     private var zoomRatioUpper = ZoomStops.MAIN_RATIO
     private val calibrationTimeout = Runnable { finishCalibration("timed out") }
+
+    // When an extension was requested during the calibration, the app stays blocked until the extension preview shows
+    // its first frame, so the swap from the regular preview is never seen.
+    private var releaseAfterPreview = false
+    private val releaseTimeout = Runnable { releaseCalibrationCover() }
 
     // Low light still assist (see LowLightAssist). It decides when a dark shot is taken and which frame of a short
     // burst is kept; it never changes what a frame contains. The gyroscope is only listened to while a dark shot
@@ -247,12 +256,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         zoomStops = ZoomStops.SINGLE
         lastActivePhysicalId = null
         cameraHandler.removeCallbacks(calibrationTimeout)
-        if (calibrating) onCalibrationChanged(false)
+        cameraHandler.removeCallbacks(releaseTimeout)
+        if (calibrating || releaseAfterPreview) onCalibrationChanged(false)
+        releaseAfterPreview = false
         calibrating = false
         calibration = null
         calibrationQueue.clear()
         calibratingIndex = -1
         calibrationCameraId = null
+        previewSurfaceTexture = null
         imageReader?.close()
         imageReader = null
         previewStarted = false
@@ -283,8 +295,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             // resume that was queued twice while the camera opened) would never report, and the caller would wait
             // for it until its timeout and then call a working preview failed.
             previewStarted = false
+            previewSurfaceTexture = surfaceTexture
             val surface = Surface(surfaceTexture)
-            val extension = requestedExtension
+            // Extensions stay off while the lenses are calibrated: their sessions do not report the active lens.
+            val extension = if (calibrating) null else requestedExtension
             if (extension != null &&
                     startExtensionPreview(cameraDevice, surfaceTexture, surface, extension)) {
                 return
@@ -727,6 +741,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      */
     private fun prepareCalibration(cameraId: String, stops: ZoomStops, characteristics: CameraCharacteristics): ZoomStops {
         cameraHandler.removeCallbacks(calibrationTimeout)
+        cameraHandler.removeCallbacks(releaseTimeout)
+        releaseAfterPreview = false
         calibration = null
         calibrationQueue.clear()
         calibratingIndex = -1
@@ -829,7 +845,40 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         calibrationQueue.clear()
         resendZoom()
         onZoomStopsChanged(zoomStops.ratios.toFloatArray())
+        if (requestedExtension != null && previewSurfaceTexture != null && cameraDevice != null) {
+            // The app stays blocked until the extension preview shows its first frame (or the timeout passes).
+            releaseAfterPreview = true
+            cameraHandler.postDelayed(releaseTimeout, EXTENSION_SWAP_TIMEOUT_MILLIS)
+            restartPreviewForExtension()
+        } else {
+            onCalibrationChanged(false)
+        }
+    }
+
+    /** Lets the app use its controls again once the preview that follows the calibration is running. */
+    private fun releaseCalibrationCover() {
+        if (!releaseAfterPreview) return
+        releaseAfterPreview = false
+        cameraHandler.removeCallbacks(releaseTimeout)
         onCalibrationChanged(false)
+    }
+
+    /** Builds the extension session that was requested while the lenses were being calibrated, if there is one. */
+    private fun restartPreviewForExtension() {
+        if (requestedExtension == null) return
+        cameraHandler.post {
+            val texture = previewSurfaceTexture
+            if (texture != null && !calibrating && cameraDevice != null) {
+                try {
+                    startPreview(texture)
+                } catch (e: Exception) {
+                    Log.e("Camera2", "Could not start the extension preview after the calibration", e)
+                    releaseCalibrationCover()
+                }
+            } else {
+                releaseCalibrationCover()
+            }
+        }
     }
 
     /** Logs the physical lens the camera reports as active, when it changes: shows whether a stop reached its lens. */
@@ -1434,6 +1483,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             if (!previewStarted) {
                 onPreviewStarted()
+                releaseCalibrationCover()
                 previewStarted = true
             }
 
@@ -1453,6 +1503,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             if (!previewStarted) {
                 previewStarted = true
                 onPreviewStarted()
+                releaseCalibrationCover()
             }
         }
 
@@ -1469,6 +1520,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         /** The longest the first-launch calibration may block the app before it is dropped and the estimates stay. */
         private const val CALIBRATION_TIMEOUT_MILLIS = 10_000L
+
+        /** The longest the app stays blocked for the extension preview that follows the calibration. */
+        private const val EXTENSION_SWAP_TIMEOUT_MILLIS = 4_000L
 
         private const val STATE_PREVIEW = 0
         private const val STATE_WAITING_LOCK = 1

@@ -183,6 +183,8 @@ class CameraController(context: Context) {
      * support it keeps using the regular session. Extension captures (Night especially) can take several seconds.
      */
     fun selectExtension(extension: CameraExtension?) {
+        // A request made during the lens calibration is kept: the camera runs the regular session until the
+        // calibration is done, then switches to the extension.
         selectedExtension = extension
         view.setExtension(extension)
     }
