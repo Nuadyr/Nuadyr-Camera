@@ -1398,7 +1398,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             applyStillQuality(captureBuilder)
             applyExposureCompensation(captureBuilder)
             applyZoom(captureBuilder)
-            applyHandheldShutterCap(captureBuilder)
+            if (applyHandheldShutterCap(captureBuilder)) applyHighIsoNoiseReduction(captureBuilder)
             attachRawTarget(captureBuilder)
 
             if (assistedShot) {
@@ -1758,25 +1758,38 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     /**
      * Caps the shutter of a handheld still at [ExposureCap.HANDHELD_SHUTTER_CAP_NS] and raises the ISO to keep the
-     * brightness the preview metered (see [ExposureCap]). Auto exposure is switched off for that one request only;
+     * brightness the preview metered (see [ExposureCap]). Returns true when it applied. Auto exposure is switched off for that one request only;
      * the exposure compensation the user set is already inside the metered values. Not used for a flash shot (the
      * flash needs auto exposure), for the low light assist (it has its own long-exposure handling), or on a camera
      * without manual sensor control. `adb logcat -s Camera2` shows the `Shutter cap:` line when it applied.
      */
-    private fun applyHandheldShutterCap(builder: CaptureRequest.Builder) {
-        if (!ExposureCap.ENABLED || assistedShot || effectiveFlash() == CameraFlash.ON) return
-        val characteristics = cameraCharacteristics ?: return
-        if (!characteristics.supportsManualSensor()) return
-        val isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return
-        val exposureRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
+    private fun applyHandheldShutterCap(builder: CaptureRequest.Builder): Boolean {
+        if (!ExposureCap.ENABLED || assistedShot || effectiveFlash() == CameraFlash.ON) return false
+        val characteristics = cameraCharacteristics ?: return false
+        if (!characteristics.supportsManualSensor()) return false
+        val isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return false
+        val exposureRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return false
         val plan = ExposureCap.plan(meteredExposureNs, meteredIso, ExposureCap.HANDHELD_SHUTTER_CAP_NS,
-                isoRange.lower, isoRange.upper, exposureRange.lower, exposureRange.upper) ?: return
+                isoRange.lower, isoRange.upper, exposureRange.lower, exposureRange.upper) ?: return false
 
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
         builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, plan.exposureNs)
         builder.set(CaptureRequest.SENSOR_SENSITIVITY, plan.iso)
         Log.i("Camera2", "Shutter cap: metered ${meteredExposureNs / NANOS_PER_MILLI}ms iso $meteredIso -> " +
                 "${plan.exposureNs / NANOS_PER_MILLI}ms iso ${plan.iso}")
+        return true
+    }
+
+    /**
+     * The shutter cap raised the ISO, so the still is grainier than auto exposure would have made it: noise
+     * reduction goes back to high quality for this shot, where the grain costs more than the smeared texture.
+     */
+    private fun applyHighIsoNoiseReduction(builder: CaptureRequest.Builder) {
+        val characteristics = cameraCharacteristics ?: return
+        val mode = characteristics.firstSupportedMode(
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY, CaptureRequest.NOISE_REDUCTION_MODE_FAST) ?: return
+        builder.set(CaptureRequest.NOISE_REDUCTION_MODE, mode)
     }
 
     /** The RAW reader of this camera, created once, or null when RAW is off, refused or not offered by the camera. */
