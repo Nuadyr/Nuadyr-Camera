@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import java.io.IOException
@@ -32,6 +33,7 @@ object PhotoStore {
     private const val LOG_TAG = "PhotoStore"
     private const val MIME_JPEG = "image/jpeg"
     private const val MIME_PNG = "image/png"
+    private const val BYTES_PER_KIB = 1024
     private const val MIME_DNG = "image/x-adobe-dng"
 
     /** A file name stamp; the photo and the DNG of one shot share it, so they sit side by side. */
@@ -44,10 +46,15 @@ object PhotoStore {
      */
     @Throws(IOException::class)
     fun save(context: Context, jpeg: ByteArray, shotStamp: String = newStamp()): Uri {
+        val started = SystemClock.elapsedRealtime()
         val png = if (PNG_PHOTOS) PngEncoder.fromJpeg(jpeg) else null
+        val encoded = SystemClock.elapsedRealtime()
         if (png != null) {
             try {
-                return write(context, png, "Nuadyr_$shotStamp.png", MIME_PNG)
+                val uri = write(context, png, "Nuadyr_$shotStamp.png", MIME_PNG)
+                Log.i(LOG_TAG, "Save timing: PNG made in ${encoded - started} ms (${png.size / BYTES_PER_KIB} KiB), " +
+                    "written in ${SystemClock.elapsedRealtime() - encoded} ms")
+                return uri
             } catch (e: IOException) {
                 Log.w(LOG_TAG, "Could not save the PNG, saving the JPEG instead", e)
             }

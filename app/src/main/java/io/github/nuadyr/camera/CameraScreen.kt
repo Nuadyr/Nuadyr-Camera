@@ -90,10 +90,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private const val NOTICE_MILLIS = 2_500L
 
@@ -222,11 +220,13 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                         delay(SCREEN_FLASH_LEAD_MILLIS)
                     }
                     val jpeg = controller.capture()
-                    notice = if (jpeg == null) {
-                        Notice(failedText)
+                    if (jpeg == null) {
+                        notice = Notice(failedText)
                     } else {
-                        withContext(Dispatchers.IO) { PhotoStore.save(context, jpeg, controller.shotStamp) }
-                        Notice(savedText)
+                        // Saved in the background, so the shutter is free again as soon as the camera has the shot.
+                        controller.saveInBackground(jpeg, controller.shotStamp) { saved ->
+                            notice = Notice(if (saved) savedText else failedText)
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e

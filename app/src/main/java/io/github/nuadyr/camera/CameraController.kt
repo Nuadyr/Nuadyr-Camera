@@ -1,12 +1,15 @@
 package io.github.nuadyr.camera
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -54,6 +57,9 @@ class CameraController(private val context: Context) {
         private set
 
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // One photo is turned into a PNG and written at a time: each decode holds a whole frame in memory.
+    private val saveLock = Mutex()
 
     // The stamp of each recent shot by shot id, so a DNG that arrives after the next shot has started still gets the
     // name of its own JPEG. Shots that bring no DNG leave an entry behind; old ones are dropped.
@@ -328,12 +334,32 @@ class CameraController(private val context: Context) {
     suspend fun capture(): ByteArray? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
         val stamp = PhotoStore.newStamp()
         shotStamp = stamp
+        val started = SystemClock.elapsedRealtime()
         suspendCancellableCoroutine<ByteArray?> { continuation ->
             val shotId = view.captureImage { _, jpeg ->
+                Log.i(LOG_TAG, "Shot timing: the camera delivered its JPEG ${SystemClock.elapsedRealtime() - started} ms after the tap")
                 if (continuation.isActive) continuation.resume(jpeg)
             }
             shotStamps[shotId] = stamp
             shotStamps.keys.removeAll { it <= shotId - SHOT_STAMP_HISTORY }
+        }
+    }
+
+    /**
+     * Saves the JPEG of a finished shot (as a PNG, see [PhotoStore.save]) without holding the shutter: the next photo
+     * can be taken while this one is still being written. [onDone] gets true when the photo was saved. It lives in the
+     * controller's own scope, so leaving the screen does not lose a photo that is still being written.
+     */
+    fun saveInBackground(jpeg: ByteArray, stamp: String, onDone: (saved: Boolean) -> Unit) {
+        saveScope.launch {
+            val saved = try {
+                saveLock.withLock { PhotoStore.save(context, jpeg, stamp) }
+                true
+            } catch (e: Exception) {
+                Log.w(LOG_TAG, "Could not save the photo", e)
+                false
+            }
+            onDone(saved)
         }
     }
 
