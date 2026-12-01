@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -82,12 +83,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -106,6 +110,13 @@ private const val BAR_SCRIM_ALPHA = 0.4f
 
 /** How far two fingers must spread (or close) to move one lens stop: a quarter of the starting distance. */
 private const val PINCH_STEP_SCALE = 1.25f
+
+/** How long the ring stays on the viewfinder after a tap to focus, and its size. */
+private const val TAP_RING_MILLIS = 1_500L
+private val TapRingDiameter = 64.dp
+
+/** Where the viewfinder was last tapped; [id] tells two taps on the same spot apart. */
+private data class TapMark(val position: Offset, val id: Int)
 
 private const val ZOOM_SELECTED_CONTAINER_ALPHA = 0.9f
 private const val ZOOM_IDLE_CONTAINER_ALPHA = 0.16f
@@ -181,6 +192,7 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
     var shotJob by remember { mutableStateOf<Job?>(null) }
 
     var notice by remember { mutableStateOf<Notice?>(null) }
+    var tapMark by remember { mutableStateOf<TapMark?>(null) }
 
     val savedText = stringResource(R.string.photo_saved)
     val failedText = stringResource(R.string.photo_failed)
@@ -253,6 +265,13 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                     if (controller.stepZoom(direction)) {
                         hostView.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
                     }
+                }
+                // A tap focuses on that spot and meters the exposure for it. Also only watched, never consumed.
+                .tapToFocus { position, size ->
+                    if (!controller.calibrating && !controller.previewLoading && size.width > 0 && size.height > 0) {
+                        controller.focusAt(position.x / size.width, position.y / size.height)
+                        tapMark = TapMark(position, (tapMark?.id ?: 0) + 1)
+                    }
                 },
         )
 
@@ -260,6 +279,14 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
         if (settings.levelOn) LevelOverlay(modifier = Modifier.fillMaxSize())
 
         FocusRing(focused = controller.focused, modifier = Modifier.align(Alignment.Center))
+
+        tapMark?.let { TapFocusRing(center = it.position, focused = controller.focused) }
+        LaunchedEffect(tapMark) {
+            if (tapMark != null) {
+                delay(TAP_RING_MILLIS)
+                tapMark = null
+            }
+        }
 
         // Covers the viewfinder while the next preview starts (after a flip, or on start / resume). It sits under
         // the controls, which stay usable.
@@ -445,6 +472,47 @@ private fun Modifier.pinchBetweenStops(onStep: (direction: Int) -> Unit): Modifi
                 }
             } while (event.changes.any { it.pressed })
         }
+    }
+}
+
+/**
+ * Reports a single-finger tap (down and up within the touch slop and before a long press) with its position and the
+ * size of the viewfinder. Like [pinchBetweenStops], events are observed in the initial pass and never consumed.
+ */
+private fun Modifier.tapToFocus(onTap: (position: Offset, size: IntSize) -> Unit): Modifier = composed {
+    val currentOnTap by rememberUpdatedState(onTap)
+    pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var isTap = true
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } >= 2) isTap = false
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change != null) {
+                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) isTap = false
+                    if (change.uptimeMillis - down.uptimeMillis > viewConfiguration.longPressTimeoutMillis) isTap = false
+                }
+            } while (event.changes.any { it.pressed })
+            if (isTap) currentOnTap(down.position, size)
+        }
+    }
+}
+
+/** The ring shown where the viewfinder was tapped: white while the camera focuses, green once it has locked on. */
+@Composable
+private fun TapFocusRing(center: Offset, focused: Boolean, modifier: Modifier = Modifier) {
+    val color by animateColorAsState(if (focused) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA), label = "tapRing")
+    Canvas(
+        modifier = modifier
+            .offset {
+                val half = TapRingDiameter.roundToPx() / 2
+                IntOffset(center.x.roundToInt() - half, center.y.roundToInt() - half)
+            }
+            .size(TapRingDiameter),
+    ) {
+        val stroke = IndicatorStroke.toPx()
+        drawCircle(color = color, radius = (size.minDimension - stroke) / 2, center = Offset(size.width / 2, size.height / 2), style = Stroke(width = stroke))
     }
 }
 

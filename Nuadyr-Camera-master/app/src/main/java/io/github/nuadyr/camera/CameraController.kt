@@ -270,6 +270,14 @@ class CameraController(private val context: Context) {
         view.setExtension(extension)
     }
 
+    /**
+     * Touch to focus: focuses on the point ([x], [y]) of the viewfinder (both fractions 0..1 from its top left) and meters
+     * the exposure for it. Faces are followed by the camera on its own until a point is tapped.
+     */
+    fun focusAt(x: Float, y: Float) {
+        view.focusAt(x, y)
+    }
+
     fun setExposure(index: Int) {
         val clamped = index.coerceIn(evMin, evMax)
         if (clamped == evIndex) return

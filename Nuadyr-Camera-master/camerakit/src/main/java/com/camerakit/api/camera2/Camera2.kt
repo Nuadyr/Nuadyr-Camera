@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.Context.CAMERA_SERVICE
 import android.content.SharedPreferences
 import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
 import android.hardware.camera2.params.ExtensionSessionConfiguration
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.media.Image
 import android.media.ImageReader
@@ -30,6 +32,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 @RequiresApi(21)
 @SuppressWarnings("MissingPermission")
@@ -75,6 +78,30 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // What auto exposure last metered on the preview: the input of the handheld shutter cap (see ExposureCap).
     private var meteredExposureNs = 0L
     private var meteredIso = 0
+
+    // Where the camera meters exposure and focuses, in active-array pixels: the point the user tapped (see
+    // setFocusPoint), else the largest face (see trackFaces), else nothing, which leaves the camera's own default.
+    @Volatile
+    private var tapRegion: MeteringRectangle? = null
+
+    @Volatile
+    private var faceRegion: MeteringRectangle? = null
+
+    // The part of the sensor the preview shows (zoom crops it); taps and faces are placed inside it.
+    @Volatile
+    private var lastCropRegion: Rect? = null
+
+    @Volatile
+    private var tapGeneration = 0
+
+    // True while the tap's autofocus trigger holds the lens (until it is cancelled).
+    @Volatile
+    private var tapLocked = false
+
+    @Volatile
+    private var faceDetectionOn = false
+    private var faceMissingFrames = 0
+    private var lastFaceUpdate = 0L
 
     // The app's callback for the shot in progress: the JPEG, or null when the shot failed (see failShot). Every
     // write happens on the camera thread (capturePhoto posts its body there), so the shot state lives on one thread;
@@ -360,6 +387,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         rawDisabled = false
         meteredExposureNs = 0L
         meteredIso = 0
+        tapRegion = null
+        faceRegion = null
+        lastCropRegion = null
+        tapGeneration++
+        tapLocked = false
+        faceDetectionOn = false
+        faceMissingFrames = 0
         imageReader?.close()
         imageReader = null
         previewStarted = false
@@ -432,6 +466,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                             applyStabilization(previewRequestBuilder)
                             applyExposureCompensation(previewRequestBuilder)
                             applyZoom(previewRequestBuilder)
+                            applyFaceDetection(previewRequestBuilder)
+                            applyMeteringRegions(previewRequestBuilder)
 
                             captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
                             this.previewRequestBuilder = previewRequestBuilder
@@ -567,6 +603,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                     applyStabilization(previewBuilder, requestKeys)
                     applyExposureCompensation(previewBuilder, requestKeys)
+                    applyMeteringRegions(previewBuilder, requestKeys)
                     applyZoom(previewBuilder, requestKeys)
                     session.setRepeatingRequest(previewBuilder.build(), cameraExecutor, extensionCaptureCallback)
                     extensionPreviewBuilder = previewBuilder
@@ -816,6 +853,194 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentExposureCompensation())
     }
 
+    // ---------------------------------------------------------------------------------------------------------------
+    // Touch to focus and faces
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Sets [CaptureRequest.CONTROL_AF_REGIONS] and [CaptureRequest.CONTROL_AE_REGIONS] on [builder] to the tapped point
+     * or else the largest face, so the camera focuses AND meters exposure there (a bright screen in a dark room is
+     * exposed for itself, not for the room). Cleared (the camera's own default) when there is neither. A region is only
+     * set when the camera accepts one and, for an extension session, lists the key in [supportedKeys].
+     */
+    private fun applyMeteringRegions(builder: CaptureRequest.Builder, supportedKeys: Set<CaptureRequest.Key<*>>? = null) {
+        val characteristics = cameraCharacteristics ?: return
+        val region = tapRegion ?: faceRegion
+        val regions: Array<MeteringRectangle>? = if (region != null) arrayOf(region) else null
+        val maxAf = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+        val maxAe = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+        if (maxAf > 0 && (supportedKeys == null || supportedKeys.contains(CaptureRequest.CONTROL_AF_REGIONS))) {
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, regions)
+        }
+        if (maxAe > 0 && (supportedKeys == null || supportedKeys.contains(CaptureRequest.CONTROL_AE_REGIONS))) {
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+        }
+    }
+
+    /** Face detection on the preview, where the camera offers it; the faces come back in every result. */
+    private fun applyFaceDetection(builder: CaptureRequest.Builder) {
+        faceDetectionOn = false
+        val characteristics = cameraCharacteristics ?: return
+        val modes = characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: return
+        val maxFaces = characteristics.get(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT) ?: 0
+        if (maxFaces <= 0 || !modes.contains(CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)) return
+        builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
+        faceDetectionOn = true
+    }
+
+    private fun supportsContinuousAf(): Boolean {
+        val modes = cameraCharacteristics?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+        return modes != null && modes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+    }
+
+    /** A square region of the visible image around ([nx], [ny]), both 0..1, as active-array pixels. */
+    private fun regionAt(nx: Float, ny: Float): MeteringRectangle? {
+        val active = cameraCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+        val shown = lastCropRegion ?: active
+        val side = (TAP_REGION_FRACTION * minOf(shown.width(), shown.height())).toInt().coerceAtLeast(2)
+        val cx = shown.left + (nx.coerceIn(0f, 1f) * shown.width()).toInt()
+        val cy = shown.top + (ny.coerceIn(0f, 1f) * shown.height()).toInt()
+        val rect = Rect(cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2)
+        if (!rect.intersect(active)) return null
+        return MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX)
+    }
+
+    override fun setFocusPoint(x: Float, y: Float) {
+        cameraHandler.post { startTapFocus(x, y) }
+    }
+
+    override fun clearFocusPoint() {
+        cameraHandler.post { dropTapRegion() }
+    }
+
+    /**
+     * Touch to focus: the camera focuses on the tapped point and meters exposure for it (until [dropTapRegion]). The
+     * autofocus lock the tap asks for is let go after [TAP_FOCUS_LOCK_MILLIS], and the region after
+     * [TAP_REGION_HOLD_MILLIS]. A shot never waits for any of this. Camera thread only.
+     */
+    private fun startTapFocus(x: Float, y: Float) {
+        if (calibrating || probing || captureBusy()) return
+        val region = regionAt(x, y) ?: return
+        tapRegion = region
+        val generation = ++tapGeneration
+
+        val builder = previewRequestBuilder
+        val session = captureSession
+        if (extensionSession == null && builder != null && session != null) {
+            try {
+                applyMeteringRegions(builder)
+                if (supportsContinuousAf()) {
+                    builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                    tapLocked = true
+                    try {
+                        session.capture(builder.build(), captureCallback, cameraHandler)
+                    } finally {
+                        builder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
+                    }
+                }
+                session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            } catch (e: Exception) {
+                Log.e("Camera2", "Could not focus on the tapped point", e)
+            }
+        } else {
+            sendMeteringRegions(cancelLock = false)
+        }
+
+        cameraHandler.postDelayed({ if (generation == tapGeneration) releaseTapLock(generation) }, TAP_FOCUS_LOCK_MILLIS)
+        cameraHandler.postDelayed({ if (generation == tapGeneration) dropTapRegion() }, TAP_REGION_HOLD_MILLIS)
+    }
+
+    /** Lets the lens follow the scene again after a tap, keeping the metered point. */
+    private fun releaseTapLock(generation: Int) {
+        if (generation != tapGeneration || !tapLocked) return
+        if (captureBusy()) {
+            cameraHandler.postDelayed({ releaseTapLock(generation) }, TAP_LOCK_RETRY_MILLIS)
+            return
+        }
+        sendMeteringRegions(cancelLock = true)
+    }
+
+    /** Back to the camera's own metering: no tapped point (the largest face, if any, takes over). */
+    private fun dropTapRegion() {
+        tapGeneration++
+        if (tapRegion == null && !tapLocked) return
+        tapRegion = null
+        sendMeteringRegions(cancelLock = true)
+    }
+
+    /**
+     * Puts the current regions (and, with [cancelLock], the end of the tap's autofocus lock) on the preview request.
+     * The builder is always updated; the request is only sent while no shot is in progress, because the shot's own
+     * steps send the builder again when they finish.
+     */
+    private fun sendMeteringRegions(cancelLock: Boolean) {
+        val builder = previewRequestBuilder
+        val session = captureSession
+        try {
+            if (extensionSession != null) {
+                val extensionBuilder = extensionPreviewBuilder ?: return
+                applyMeteringRegions(extensionBuilder, extensionRequestKeys)
+                if (!captureBusy()) {
+                    extensionSession?.setRepeatingRequest(extensionBuilder.build(), cameraExecutor, extensionCaptureCallback)
+                }
+                return
+            }
+            if (builder == null || session == null) return
+            applyMeteringRegions(builder)
+            if (captureBusy()) return
+            if (cancelLock && tapLocked) {
+                tapLocked = false
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+                try {
+                    session.capture(builder.build(), captureCallback, cameraHandler)
+                } finally {
+                    builder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
+                }
+            }
+            session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+        } catch (e: Exception) {
+            Log.e("Camera2", "Could not update the metering point", e)
+        }
+    }
+
+    /**
+     * Follows the largest face: focus and exposure are metered on it, the way a phone camera does, until the user taps
+     * somewhere else. The point only moves when the face moved or changed size by a clear margin, at most every
+     * [FACE_UPDATE_MILLIS], and is dropped once no face has been seen for [FACE_LOST_FRAMES] frames. A result that
+     * carries no face list at all (a partial one) says nothing and is ignored.
+     */
+    private fun trackFaces(result: CaptureResult) {
+        if (!faceDetectionOn || tapRegion != null || extensionSession != null) return
+        val faces = result.get(CaptureResult.STATISTICS_FACES) ?: return
+        val best = faces.filter { it.score >= FACE_MIN_SCORE }.maxByOrNull { it.bounds.width() * it.bounds.height() }
+
+        if (best == null) {
+            if (faceRegion != null && ++faceMissingFrames >= FACE_LOST_FRAMES) {
+                faceRegion = null
+                faceMissingFrames = 0
+                sendMeteringRegions(cancelLock = false)
+            }
+            return
+        }
+
+        faceMissingFrames = 0
+        val active = cameraCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val bounds = Rect(best.bounds)
+        if (bounds.width() <= 0 || bounds.height() <= 0 || !bounds.intersect(active)) return
+
+        val old = faceRegion?.rect
+        val changed = old == null ||
+                abs(bounds.centerX() - old.centerX()) > old.width() * FACE_MOVE_FRACTION ||
+                abs(bounds.centerY() - old.centerY()) > old.height() * FACE_MOVE_FRACTION ||
+                bounds.width() > old.width() * FACE_SIZE_RATIO || bounds.width() * FACE_SIZE_RATIO < old.width()
+        val now = SystemClock.uptimeMillis()
+        if (changed && now - lastFaceUpdate >= FACE_UPDATE_MILLIS) {
+            lastFaceUpdate = now
+            faceRegion = MeteringRectangle(bounds, MeteringRectangle.METERING_WEIGHT_MAX)
+            sendMeteringRegions(cancelLock = false)
+        }
+    }
+
     @Synchronized
     override fun setZoomStop(ratio: Float) {
         val before = zoomStops.nearest(zoomRatio)
@@ -841,6 +1066,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         meteredExposureNs = 0L
         meteredIso = 0
         lowLightDetector.reset()
+        // A tapped point or a face belongs to the view of the lens it was set on.
+        tapRegion = null
+        faceRegion = null
+        tapGeneration++
+        faceMissingFrames = 0
 
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
@@ -848,12 +1078,18 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         try {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
+            applyMeteringRegions(builder)
             builder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+            if (tapLocked) {
+                tapLocked = false
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+            }
             try {
                 session.capture(builder.build(), captureCallback, cameraHandler)
             } finally {
-                // The trigger is one-shot: it must never stay on the request every later frame is built from.
+                // The triggers are one-shot: they must never stay on the request every later frame is built from.
                 builder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, null)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
             }
             session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
         } catch (e: Exception) {
@@ -1355,6 +1591,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             })
             applyStillQuality(captureBuilder)
             applyExposureCompensation(captureBuilder)
+            applyMeteringRegions(captureBuilder)
             applyZoom(captureBuilder)
             if (applyHandheldShutterCap(captureBuilder)) applyHighIsoNoiseReduction(captureBuilder)
             attachRawTarget(captureBuilder)
@@ -1835,6 +2072,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             builder.setIfSupported(keys, CaptureRequest.JPEG_QUALITY, STILL_JPEG_QUALITY)
             applyStabilization(builder, keys)
             applyExposureCompensation(builder, keys)
+            applyMeteringRegions(builder, keys)
             applyZoom(builder, keys)
             session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
         } catch (e: Exception) {
@@ -2338,6 +2576,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         private fun process(result: CaptureResult) {
             reportFocus(result)
+            result.get(CaptureResult.SCALER_CROP_REGION)?.let { lastCropRegion = it }
+            trackFaces(result)
             trackLowLight(result)
             logActiveLens(result)
             stepCalibration(result)
@@ -2444,6 +2684,22 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         /** The longest the app stays blocked for the extension preview that follows the calibration. */
         private const val EXTENSION_SWAP_TIMEOUT_MILLIS = 4_000L
+
+        /** Side of the metered square around a tap, as a share of the shorter side of the picture. */
+        private const val TAP_REGION_FRACTION = 0.15f
+
+        /** How long a tap holds the autofocus lock, and how long the tapped point keeps metering exposure. */
+        private const val TAP_FOCUS_LOCK_MILLIS = 4_000L
+        private const val TAP_LOCK_RETRY_MILLIS = 500L
+        private const val TAP_REGION_HOLD_MILLIS = 10_000L
+
+        /** Face following: lowest detector score used, frames without a face before the point is let go, and the
+         * margins a face must move or grow by (as a share of its own size) before the point follows. */
+        private const val FACE_MIN_SCORE = 50
+        private const val FACE_LOST_FRAMES = 10
+        private const val FACE_UPDATE_MILLIS = 400L
+        private const val FACE_MOVE_FRACTION = 0.35f
+        private const val FACE_SIZE_RATIO = 1.4f
 
         private const val STATE_PREVIEW = 0
         private const val STATE_WAITING_PRECAPTURE = 2
