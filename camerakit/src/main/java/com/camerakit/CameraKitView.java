@@ -219,6 +219,18 @@ public class CameraKitView extends GestureLayout {
     /**
      *
      */
+    public interface RawPhotoListener {
+
+        /**
+         * The DNG of the photo just taken, on a background thread (not the main thread), usually just after its JPEG.
+         * Only sent by cameras that offer RAW alongside the preview and the JPEG.
+         */
+        void onRawPhoto(byte[] dng);
+    }
+
+    /**
+     *
+     */
     public interface ImageCallback {
 
         /**
@@ -271,6 +283,7 @@ public class CameraKitView extends GestureLayout {
     private FocusListener mFocusListener;
     private ErrorListener mErrorListener;
     private PermissionsListener mPermissionsListener;
+    private volatile RawPhotoListener mRawPhotoListener;
 
     private static CameraFacing cameraFacing;
     private static CameraFlash cameraFlash;
@@ -391,6 +404,14 @@ public class CameraKitView extends GestureLayout {
                         }
                     }
                 });
+            }
+
+            @Override
+            public void onRawPhoto(final byte[] dng) {
+                RawPhotoListener listener = mRawPhotoListener;
+                if (listener != null) {
+                    listener.onRawPhoto(dng);
+                }
             }
 
             @Override
@@ -1126,6 +1147,13 @@ public class CameraKitView extends GestureLayout {
         public void onPinch(CameraKitView view, float ds, float dsx, float dsy) {
         }
 
+    }
+
+    /**
+     * @param rawPhotoListener receives the DNG that comes with each photo, when the camera offers RAW
+     */
+    public void setRawPhotoListener(RawPhotoListener rawPhotoListener) {
+        mRawPhotoListener = rawPhotoListener;
     }
 
     /**

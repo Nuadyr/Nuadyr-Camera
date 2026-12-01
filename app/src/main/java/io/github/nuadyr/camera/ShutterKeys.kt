@@ -8,13 +8,15 @@ class ShutterKeys {
 
     fun isShutterKey(keyCode: Int): Boolean = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
 
-    /** Returns true when the key was taken, so the system does not change the volume. Held-key repeats are swallowed. */
-    fun handleDown(keyCode: Int, repeatCount: Int): Boolean {
+    /** Returns true when the key was taken, so the system does not change the volume. The shutter fires on release. */
+    fun handleDown(keyCode: Int, @Suppress("UNUSED_PARAMETER") repeatCount: Int): Boolean =
+        onPress != null && isShutterKey(keyCode)
+
+    /** The shutter fires when the key lifts, not when it goes down, so the press itself is not in the exposure. */
+    fun handleUp(keyCode: Int): Boolean {
         val press = onPress
         if (press == null || !isShutterKey(keyCode)) return false
-        if (repeatCount == 0) press()
+        press()
         return true
     }
-
-    fun handleUp(keyCode: Int): Boolean = onPress != null && isShutterKey(keyCode)
 }

@@ -33,4 +33,10 @@ interface CameraEvents {
      */
     fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?) {}
 
+    /**
+     * The DNG of the photo just taken, delivered on a background thread, usually just after its JPEG. Only cameras
+     * that offer RAW alongside preview and JPEG send it; Camera2 only.
+     */
+    fun onRawPhoto(dng: ByteArray) {}
+
 }

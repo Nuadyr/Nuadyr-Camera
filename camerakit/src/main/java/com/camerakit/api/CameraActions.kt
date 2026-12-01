@@ -45,5 +45,11 @@ interface CameraActions {
      */
     fun capturePhoto(callback: (jpeg: ByteArray?) -> Unit)
 
+    /**
+     * The clockwise [degrees] a photo must be turned to be upright, for the RAW (DNG) file that comes with a photo
+     * (see [CameraEvents.onRawPhoto]). Camera2 only.
+     */
+    fun setRawOrientation(degrees: Int) {}
+
 
 }

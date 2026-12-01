@@ -12,6 +12,7 @@ import android.hardware.SensorManager
 import android.hardware.camera2.*
 import android.hardware.camera2.params.ExtensionSessionConfiguration
 import android.hardware.camera2.params.OutputConfiguration
+import android.media.Image
 import android.media.ImageReader
 import android.os.Build
 import android.os.SystemClock
@@ -29,7 +30,9 @@ import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
 import com.camerakit.type.LensInfo
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import kotlin.math.sqrt
 
 @RequiresApi(21)
@@ -50,6 +53,22 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var previewRequestBuilder: CaptureRequest.Builder? = null
 
     private var imageReader: ImageReader? = null
+
+    // RAW (DNG) capture next to the JPEG. The reader is part of the regular session; a camera that refuses a session
+    // with it gets one without (see retryRegularPreview) and RAW stays off until the camera is opened again.
+    private var rawReader: ImageReader? = null
+    private var rawDisabled = false
+    private var rawShotPending = false
+    private var pendingRawImage: Image? = null
+    private var pendingRawResult: TotalCaptureResult? = null
+    private val rawExecutor by lazy { Executors.newSingleThreadExecutor() }
+
+    @Volatile
+    private var rawOrientationDegrees = 0
+
+    // What auto exposure last metered on the preview: the input of the handheld shutter cap (see ExposureCap).
+    private var meteredExposureNs = 0L
+    private var meteredIso = 0
 
     // The app's callback for the shot in progress: the JPEG, or null when the shot failed (see failShot). Every
     // write happens on the camera thread (capturePhoto posts its body there), so the shot state lives on one thread;
@@ -353,6 +372,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         lensInfo = emptyList()
         openCameraId = null
         previewSurfaceTexture = null
+        closeRawReader()
+        rawDisabled = false
+        meteredExposureNs = 0L
+        meteredIso = 0
         imageReader?.close()
         imageReader = null
         previewStarted = false
@@ -413,7 +436,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         resetWarmup()
         val retry = { retryRegularPreview(cameraDevice, surfaceTexture, surface, attempt, generation) }
         try {
-            cameraDevice.getCaptureSession(surface, imageReader, cameraHandler, onFailed = retry) { captureSession ->
+            val rawReader = ensureRawReader()
+            cameraDevice.getCaptureSession(surface, imageReader, cameraHandler, rawReader, onFailed = retry) { captureSession ->
                 if (captureSession != null) {
                     if (generation != sessionGeneration) {
                         // The preview was stopped (or restarted) while this session was being configured.
@@ -457,6 +481,17 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                                     attempt: Int,
                                     generation: Int) {
         if (generation != sessionGeneration) return // stopped or released in the meantime
+        if (rawReader != null) {
+            // The RAW stream is the likeliest thing a camera refuses next to preview and JPEG: drop it first.
+            Log.w("Camera2", "The session was refused with a RAW stream, retrying without RAW")
+            rawDisabled = true
+            closeRawReader()
+            val reader = imageReader
+            if (reader != null) {
+                startRegularPreview(cameraDevice, surfaceTexture, surface, reader, attempt)
+                return
+            }
+        }
         val attributes = cameraAttributes
         val currentPreview = requestedPreviewSize
         val currentPhoto = requestedPhotoSize
@@ -1348,6 +1383,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             applyStillQuality(captureBuilder)
             applyExposureCompensation(captureBuilder)
             applyZoom(captureBuilder)
+            applyHandheldShutterCap(captureBuilder)
+            attachRawTarget(captureBuilder)
 
             if (assistedShot) {
                 // The same request a single shot sends, fired up to LowLightAssist.BURST_FRAMES times.
@@ -1367,12 +1404,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                             latency.onStillResult(SystemClock.uptimeMillis())
                             logStillResult(result)
+                            onRawResult(result)
                             unlockFocus()
                         }
 
                         // A failed still must release the focus lock too, or the lock outlives the capture. No JPEG
                         // will follow it, so the shot fails now.
                         override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                            clearPendingRaw()
                             unlockFocus()
                             failShot("The camera failed the still (reason ${failure.reason})")
                         }
@@ -1636,6 +1675,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun applyStabilization(builder: CaptureRequest.Builder,
                                    supportedKeys: Set<CaptureRequest.Key<*>>? = null) {
         val characteristics = cameraCharacteristics ?: return
+        // Electronic stabilisation crops and shifts the frame, which fights the lens: keep it off.
+        if ((supportedKeys == null || supportedKeys.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE)) &&
+                characteristics.supportsMode(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)) {
+            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        }
         if (supportedKeys != null && !supportedKeys.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)) return
         if (wantsOpticalStabilization(characteristics)) {
             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
@@ -1653,10 +1698,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /**
-     * Noise reduction against sharpness, automatic. Both fight each other: strong noise reduction smooths away fine
-     * detail, and strong edge enhancement sharpens the noise too. Noise is the worse flaw in a binned 12 MP photo,
-     * and it shows in the shadows of an evenly lit scene as well, where the metered ISO stays low. So noise
-     * reduction never drops below high quality, and the automatic part is the edge enhancement:
+     * Noise reduction against sharpness. Both fight each other: strong noise reduction smooths away fine detail
+     * (the waxy look), and strong edge enhancement sharpens the noise too. Noise reduction follows
+     * [STILL_NOISE_REDUCTION_ORDER] (fast first: the high quality mode smears texture in a single frame), and the
+     * automatic part is the edge enhancement:
      *  - Bright scene (low ISO, short exposure): high quality edge enhancement for the most detail.
      *  - Dark scene (see [lowLightDetector]): the lighter edge enhancement, so it does not bring the remaining
      *    noise back out.
@@ -1664,12 +1709,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * low light (see the VERY_LOW_LIGHT constants), not just a dim room.
      */
     private fun applyNoiseAndEdge(builder: CaptureRequest.Builder, characteristics: CameraCharacteristics) {
-        // With the automatic tuning off, stills use the fixed baseline: high quality noise reduction and edge.
+        // With the automatic tuning off, stills use the fixed baseline: high quality edge in every scene.
         val dark = STILL_AUTO_TUNING && lowLightDetector.isLowLight
 
         val noiseMode = characteristics.firstSupportedMode(
-                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, *STILL_NOISE_REDUCTION_ORDER)
         if (noiseMode != null) builder.set(CaptureRequest.NOISE_REDUCTION_MODE, noiseMode)
 
         val edgeMode = if (dark) {
@@ -1684,9 +1728,135 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     /** Feeds the metering of one preview frame to [lowLightDetector]. */
     private fun trackLowLight(result: CaptureResult) {
+        val exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+        if (exposure != null && iso != null) {
+            meteredExposureNs = exposure
+            meteredIso = iso
+        }
         lowLightDetector.update(
                 result.get(CaptureResult.SENSOR_SENSITIVITY),
                 result.get(CaptureResult.SENSOR_EXPOSURE_TIME))
+    }
+
+    /**
+     * Caps the shutter of a handheld still at [ExposureCap.HANDHELD_SHUTTER_CAP_NS] and raises the ISO to keep the
+     * brightness the preview metered (see [ExposureCap]). Auto exposure is switched off for that one request only;
+     * the exposure compensation the user set is already inside the metered values. Not used for a flash shot (the
+     * flash needs auto exposure), for the low light assist (it has its own long-exposure handling), or on a camera
+     * without manual sensor control. `adb logcat -s Camera2` shows the `Shutter cap:` line when it applied.
+     */
+    private fun applyHandheldShutterCap(builder: CaptureRequest.Builder) {
+        if (!ExposureCap.ENABLED || assistedShot || effectiveFlash() == CameraFlash.ON) return
+        val characteristics = cameraCharacteristics ?: return
+        if (!characteristics.supportsManualSensor()) return
+        val isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return
+        val exposureRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
+        val plan = ExposureCap.plan(meteredExposureNs, meteredIso, ExposureCap.HANDHELD_SHUTTER_CAP_NS,
+                isoRange.lower, isoRange.upper, exposureRange.lower, exposureRange.upper) ?: return
+
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, plan.exposureNs)
+        builder.set(CaptureRequest.SENSOR_SENSITIVITY, plan.iso)
+        Log.i("Camera2", "Shutter cap: metered ${meteredExposureNs / NANOS_PER_MILLI}ms iso $meteredIso -> " +
+                "${plan.exposureNs / NANOS_PER_MILLI}ms iso ${plan.iso}")
+    }
+
+    /** The RAW reader of this camera, created once, or null when RAW is off, refused or not offered by the camera. */
+    private fun ensureRawReader(): ImageReader? {
+        if (!RawCapture.ENABLED || rawDisabled) return null
+        rawReader?.let { return it }
+        val size = cameraCharacteristics?.largestRawSize() ?: return null
+        return try {
+            val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, 2)
+            reader.setOnImageAvailableListener({ onRawImageAvailable(it) }, cameraHandler)
+            rawReader = reader
+            reader
+        } catch (e: Exception) {
+            Log.w("Camera2", "Could not create the RAW reader", e)
+            rawDisabled = true
+            null
+        }
+    }
+
+    private fun closeRawReader() {
+        clearPendingRaw()
+        rawReader?.close()
+        rawReader = null
+    }
+
+    private fun clearPendingRaw() {
+        rawShotPending = false
+        pendingRawResult = null
+        pendingRawImage?.close()
+        pendingRawImage = null
+    }
+
+    /** Adds the RAW stream to a single still. A burst takes none: it would be several RAW frames for one photo. */
+    private fun attachRawTarget(builder: CaptureRequest.Builder) {
+        clearPendingRaw()
+        val reader = rawReader ?: return
+        if (assistedShot || extensionSession != null) return
+        builder.addTarget(reader.surface)
+        rawShotPending = true
+    }
+
+    private fun onRawImageAvailable(reader: ImageReader) {
+        val image = try {
+            reader.acquireNextImage()
+        } catch (e: Exception) {
+            Log.w("Camera2", "Could not read the RAW frame", e)
+            null
+        } ?: return
+        if (!rawShotPending) {
+            image.close()
+            return
+        }
+        pendingRawImage?.close()
+        pendingRawImage = image
+        finishRawIfReady()
+    }
+
+    private fun onRawResult(result: TotalCaptureResult) {
+        if (!rawShotPending) return
+        pendingRawResult = result
+        finishRawIfReady()
+    }
+
+    /** Once the RAW frame and the result of its capture are both in, writes the DNG off the camera thread. */
+    private fun finishRawIfReady() {
+        val image = pendingRawImage ?: return
+        val result = pendingRawResult ?: return
+        pendingRawImage = null
+        pendingRawResult = null
+        rawShotPending = false
+        val characteristics = cameraCharacteristics
+        if (characteristics == null) {
+            image.close()
+            return
+        }
+        val orientation = RawCapture.exifOrientation(rawOrientationDegrees)
+        rawExecutor.execute {
+            try {
+                val stream = ByteArrayOutputStream()
+                val dng = DngCreator(characteristics, result)
+                try {
+                    dng.setOrientation(orientation)
+                    dng.writeImage(stream, image)
+                } finally {
+                    dng.close()
+                }
+                onRawPhoto(stream.toByteArray())
+            } catch (e: Exception) {
+                Log.e("Camera2", "Could not write the DNG", e)
+            } finally {
+                image.close()
+            }
+        }
+    }
+
+    override fun setRawOrientation(degrees: Int) {
+        rawOrientationDegrees = degrees
     }
 
     /** What the camera actually did for a still, to check against the saved photo's EXIF when a result looks soft. */
@@ -2476,6 +2646,17 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         /** Zero shutter lag trades photo quality for speed (see applyStillQuality). Leave off for the sharpest stills. */
         private const val STILL_USE_ZSL = false
+
+        private const val NANOS_PER_MILLI = 1_000_000L
+
+        /**
+         * Noise reduction modes for stills, first supported one wins. FAST / MINIMAL keep the texture the high quality
+         * mode smears in a single frame, at the price of more visible grain. Put HIGH_QUALITY first to compare.
+         */
+        private val STILL_NOISE_REDUCTION_ORDER = intArrayOf(
+                CaptureRequest.NOISE_REDUCTION_MODE_FAST,
+                CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL,
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
     }
 
     private class Attributes(cameraCharacteristics: CameraCharacteristics,

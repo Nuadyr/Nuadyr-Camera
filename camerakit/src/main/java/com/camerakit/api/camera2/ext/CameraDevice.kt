@@ -12,9 +12,10 @@ import android.view.Surface
 fun CameraDevice.getCaptureSession(surface: Surface,
                                    imageReader: ImageReader,
                                    handler: Handler,
+                                   rawReader: ImageReader? = null,
                                    onFailed: () -> Unit = {},
                                    callback: (captureSession: CameraCaptureSession?) -> Unit) {
-    createCaptureSession(listOf(surface, imageReader.surface), object: CameraCaptureSession.StateCallback() {
+    createCaptureSession(listOfNotNull(surface, imageReader.surface, rawReader?.surface), object: CameraCaptureSession.StateCallback() {
         override fun onConfigured(captureSession: CameraCaptureSession) {
             callback(captureSession)
         }

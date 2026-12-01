@@ -2,6 +2,10 @@ package io.github.nuadyr.camera
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -38,7 +42,14 @@ private const val CAPTURE_TIMEOUT_MILLIS = 20_000L
  * Lifecycle calls (onStart / onResume / onPause / onStop) are forwarded by the screen.
  */
 @Stable
-class CameraController(context: Context) {
+class CameraController(private val context: Context) {
+
+    /** The file name stamp of the shot in progress; its JPEG and its DNG are saved under it. */
+    @Volatile
+    var shotStamp: String = PhotoStore.newStamp()
+        private set
+
+    private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** True only while the active camera reports flash hardware. Hidden in the UI otherwise. */
     var flashAvailable by mutableStateOf(false)
@@ -169,6 +180,17 @@ class CameraController(context: Context) {
         setImageMegaPixels(IMAGE_MEGAPIXELS)
         // CameraKitView keeps the last flash mode in a static field, so start from a known state.
         setFlash(CameraKit.FLASH_OFF)
+        // The DNG arrives on a camera thread, usually just after the JPEG; it is saved under the same stamp.
+        setRawPhotoListener { dng ->
+            val stamp = shotStamp
+            saveScope.launch {
+                try {
+                    PhotoStore.saveRaw(context, dng, stamp)
+                } catch (e: Exception) {
+                    Log.w(LOG_TAG, "Could not save the DNG", e)
+                }
+            }
+        }
         setCameraListener(object : CameraKitView.CameraListener {
             override fun onOpened() = refreshCameraSupport()
             override fun onZoomStopsChanged() = refreshZoomStops()
@@ -296,6 +318,7 @@ class CameraController(context: Context) {
      * never delivered one (after [CAPTURE_TIMEOUT_MILLIS]).
      */
     suspend fun capture(): ByteArray? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
+        shotStamp = PhotoStore.newStamp()
         suspendCancellableCoroutine<ByteArray?> { continuation ->
             view.captureImage { _, jpeg ->
                 if (continuation.isActive) continuation.resume(jpeg)

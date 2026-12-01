@@ -97,6 +97,13 @@ import kotlinx.coroutines.withContext
 
 private const val NOTICE_MILLIS = 2_500L
 
+/**
+ * Wait between the shutter press and the capture request when no timer runs. A tap or key press moves the phone; the
+ * wait lets it settle so the exposure does not start in the dip. The shutter button fires when the finger lifts
+ * (a Compose click is a touch-up), and the volume keys fire when the key is released (see ShutterKeys).
+ */
+private const val SHUTTER_SETTLE_MILLIS = 150L
+
 private const val MILLIS_PER_SECOND = 1_000L
 
 /** Front-camera screen flash: time for the white screen to light the face and for auto exposure to settle. */
@@ -209,6 +216,7 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                         delay(MILLIS_PER_SECOND)
                     }
                     secondsLeft = NO_COUNTDOWN
+                    if (settings.timerSeconds == TIMER_OFF) delay(SHUTTER_SETTLE_MILLIS)
                     if (controller.isFront && controller.screenFlashOn) {
                         screenFlashLit = true
                         delay(SCREEN_FLASH_LEAD_MILLIS)
@@ -217,7 +225,7 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                     notice = if (jpeg == null) {
                         Notice(failedText)
                     } else {
-                        withContext(Dispatchers.IO) { PhotoStore.save(context, jpeg) }
+                        withContext(Dispatchers.IO) { PhotoStore.save(context, jpeg, controller.shotStamp) }
                         Notice(savedText)
                     }
                 } catch (e: CancellationException) {

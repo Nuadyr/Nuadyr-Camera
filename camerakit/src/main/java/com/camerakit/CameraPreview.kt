@@ -202,6 +202,7 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     fun capturePhoto(callback: PhotoCallback) {
         cameraApi.setFlash(flash)
+        cameraApi.setRawOrientation(captureOrientation)
         cameraApi.capturePhoto { captured ->
             if (captured == null) {
                 // The shot failed: say so now instead of leaving the caller to wait.
@@ -306,6 +307,10 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     override fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?) {
         listener?.onSubjectTooClose(tooClose, betterZoomStop)
+    }
+
+    override fun onRawPhoto(dng: ByteArray) {
+        listener?.onRawPhoto(dng)
     }
 
     override fun onCameraClosed() {
@@ -475,6 +480,9 @@ class CameraPreview : FrameLayout, CameraEvents {
 
         /** The subject is nearer than the lens in use can focus; [betterZoomStop] is a stop that focuses closer, or null. */
         fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?)
+
+        /** The DNG that comes with a photo, on a background thread; see [CameraEvents.onRawPhoto]. */
+        fun onRawPhoto(dng: ByteArray)
 
         /** The camera failed to open, or its preview failed to start; [message] says which. */
         fun onError(message: String)
