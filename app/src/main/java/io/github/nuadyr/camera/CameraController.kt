@@ -2,6 +2,7 @@ package io.github.nuadyr.camera
 
 import android.content.Context
 import android.util.Log
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +38,9 @@ private const val MAIN_ZOOM = 1f
  */
 private const val CAPTURE_TIMEOUT_MILLIS = 20_000L
 
+/** How many shots back a late DNG can still be matched to its JPEG's file name. */
+private const val SHOT_STAMP_HISTORY = 8L
+
 /**
  * Owns the [CameraKitView] and the camera state the UI needs (flash availability and mode).
  * Lifecycle calls (onStart / onResume / onPause / onStop) are forwarded by the screen.
@@ -50,6 +54,10 @@ class CameraController(private val context: Context) {
         private set
 
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // The stamp of each recent shot by shot id, so a DNG that arrives after the next shot has started still gets the
+    // name of its own JPEG. Shots that bring no DNG leave an entry behind; old ones are dropped.
+    private val shotStamps = ConcurrentHashMap<Long, String>()
 
     /** True only while the active camera reports flash hardware. Hidden in the UI otherwise. */
     var flashAvailable by mutableStateOf(false)
@@ -181,8 +189,8 @@ class CameraController(private val context: Context) {
         // CameraKitView keeps the last flash mode in a static field, so start from a known state.
         setFlash(CameraKit.FLASH_OFF)
         // The DNG arrives on a camera thread, usually just after the JPEG; it is saved under the same stamp.
-        setRawPhotoListener { dng ->
-            val stamp = shotStamp
+        setRawPhotoListener { dng, shotId ->
+            val stamp = shotStamps.remove(shotId) ?: PhotoStore.newStamp()
             saveScope.launch {
                 try {
                     PhotoStore.saveRaw(context, dng, stamp)
@@ -318,11 +326,14 @@ class CameraController(private val context: Context) {
      * never delivered one (after [CAPTURE_TIMEOUT_MILLIS]).
      */
     suspend fun capture(): ByteArray? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
-        shotStamp = PhotoStore.newStamp()
+        val stamp = PhotoStore.newStamp()
+        shotStamp = stamp
         suspendCancellableCoroutine<ByteArray?> { continuation ->
-            view.captureImage { _, jpeg ->
+            val shotId = view.captureImage { _, jpeg ->
                 if (continuation.isActive) continuation.resume(jpeg)
             }
+            shotStamps[shotId] = stamp
+            shotStamps.keys.removeAll { it <= shotId - SHOT_STAMP_HISTORY }
         }
     }
 

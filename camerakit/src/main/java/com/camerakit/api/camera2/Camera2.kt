@@ -32,6 +32,7 @@ import com.camerakit.type.CameraSize
 import com.camerakit.type.LensInfo
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.sqrt
 
@@ -61,10 +62,20 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var rawShotPending = false
     private var pendingRawImage: Image? = null
     private var pendingRawResult: TotalCaptureResult? = null
-    private val rawExecutor by lazy { Executors.newSingleThreadExecutor() }
+    private var pendingRawShotId = 0L
+    private var pendingRawOrientation = 0
+
+    // Writes the DNGs. Created on the first one, and shut down (after the queued DNGs) when the camera is released.
+    private var rawExecutor: ExecutorService? = null
+
+    // What the app said about the next shot (see setNextShot), and what the shot in progress took from it.
+    @Volatile
+    private var nextShotId = 0L
 
     @Volatile
-    private var rawOrientationDegrees = 0
+    private var nextShotOrientation = 0
+    private var currentShotId = 0L
+    private var currentShotOrientation = 0
 
     // What auto exposure last metered on the preview: the input of the handheld shutter cap (see ExposureCap).
     private var meteredExposureNs = 0L
@@ -373,6 +384,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         openCameraId = null
         previewSurfaceTexture = null
         closeRawReader()
+        rawExecutor?.shutdown()
+        rawExecutor = null
         rawDisabled = false
         meteredExposureNs = 0L
         meteredIso = 0
@@ -1230,6 +1243,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             Log.w("Camera2", "A new shot replaced one that had not finished")
             replaced(null)
         }
+        currentShotId = nextShotId
+        currentShotOrientation = nextShotOrientation
         latency.onShutterPressed(SystemClock.uptimeMillis())
         cancelBurst()
         if (jpegWarmup.isRunning) {
@@ -1731,8 +1746,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
         if (exposure != null && iso != null) {
+            // Some cameras add gain after the RAW readout (a percentage, 100 = none): it counts as ISO here.
+            val boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: POST_RAW_BOOST_NONE
             meteredExposureNs = exposure
-            meteredIso = iso
+            meteredIso = (iso.toLong() * boost / POST_RAW_BOOST_NONE).toInt()
         }
         lowLightDetector.update(
                 result.get(CaptureResult.SENSOR_SENSITIVITY),
@@ -1766,7 +1783,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun ensureRawReader(): ImageReader? {
         if (!RawCapture.ENABLED || rawDisabled) return null
         rawReader?.let { return it }
-        val size = cameraCharacteristics?.largestRawSize() ?: return null
+        // Like every other stream, RAW stays on the binned readout (see BinnedStream).
+        val size = binnedStream.limit(cameraCharacteristics?.getRawSizes() ?: return null)
+                .maxByOrNull { it.area() } ?: return null
         return try {
             val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, 2)
             reader.setOnImageAvailableListener({ onRawImageAvailable(it) }, cameraHandler)
@@ -1798,6 +1817,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val reader = rawReader ?: return
         if (assistedShot || extensionSession != null) return
         builder.addTarget(reader.surface)
+        pendingRawShotId = currentShotId
+        pendingRawOrientation = currentShotOrientation
         rawShotPending = true
     }
 
@@ -1835,10 +1856,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             image.close()
             return
         }
-        val orientation = RawCapture.exifOrientation(rawOrientationDegrees)
-        rawExecutor.execute {
+        val orientation = RawCapture.exifOrientation(pendingRawOrientation)
+        val shotId = pendingRawShotId
+        val executor = rawExecutor ?: Executors.newSingleThreadExecutor().also { rawExecutor = it }
+        executor.execute {
             try {
-                val stream = ByteArrayOutputStream()
+                // Sized up front: growing a buffer by doubling would hold several copies of a 25 MB file at once.
+                val stream = ByteArrayOutputStream(image.width * image.height * RAW_BYTES_PER_PIXEL + DNG_HEADER_SLACK_BYTES)
                 val dng = DngCreator(characteristics, result)
                 try {
                     dng.setOrientation(orientation)
@@ -1846,7 +1870,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 } finally {
                     dng.close()
                 }
-                onRawPhoto(stream.toByteArray())
+                onRawPhoto(stream.toByteArray(), shotId)
             } catch (e: Exception) {
                 Log.e("Camera2", "Could not write the DNG", e)
             } finally {
@@ -1855,8 +1879,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         }
     }
 
-    override fun setRawOrientation(degrees: Int) {
-        rawOrientationDegrees = degrees
+    override fun setNextShot(shotId: Long, orientationDegrees: Int) {
+        nextShotId = shotId
+        nextShotOrientation = orientationDegrees
     }
 
     /** What the camera actually did for a still, to check against the saved photo's EXIF when a result looks soft. */
@@ -2648,6 +2673,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private const val STILL_USE_ZSL = false
 
         private const val NANOS_PER_MILLI = 1_000_000L
+
+        /** CONTROL_POST_RAW_SENSITIVITY_BOOST value that means no extra gain. */
+        private const val POST_RAW_BOOST_NONE = 100
+
+        /** RAW_SENSOR is 16 bits per pixel; the DNG adds a header and metadata of well under a megabyte. */
+        private const val RAW_BYTES_PER_PIXEL = 2
+        private const val DNG_HEADER_SLACK_BYTES = 1 shl 20
 
         /**
          * Noise reduction modes for stills, first supported one wins. FAST / MINIMAL keep the texture the high quality

@@ -222,10 +222,11 @@ public class CameraKitView extends GestureLayout {
     public interface RawPhotoListener {
 
         /**
-         * The DNG of the photo just taken, on a background thread (not the main thread), usually just after its JPEG.
-         * Only sent by cameras that offer RAW alongside the preview and the JPEG.
+         * The DNG of a photo, on a background thread (not the main thread), usually just after its JPEG. {@code shotId}
+         * is the id {@link CameraKitView#captureImage(ImageCallback)} returned for that photo. Only sent by cameras
+         * that offer RAW alongside the preview and the JPEG, and not for every photo.
          */
-        void onRawPhoto(byte[] dng);
+        void onRawPhoto(byte[] dng, long shotId);
     }
 
     /**
@@ -407,10 +408,10 @@ public class CameraKitView extends GestureLayout {
             }
 
             @Override
-            public void onRawPhoto(final byte[] dng) {
+            public void onRawPhoto(final byte[] dng, final long shotId) {
                 RawPhotoListener listener = mRawPhotoListener;
                 if (listener != null) {
-                    listener.onRawPhoto(dng);
+                    listener.onRawPhoto(dng, shotId);
                 }
             }
 
@@ -613,9 +614,10 @@ public class CameraKitView extends GestureLayout {
 
     /**
      * @param callback
+     * @return the id of the shot, repeated in {@link RawPhotoListener#onRawPhoto(byte[], long)} for its DNG
      */
-    public void captureImage(final ImageCallback callback) {
-        mCameraPreview.capturePhoto(new CameraPreview.PhotoCallback() {
+    public long captureImage(final ImageCallback callback) {
+        return mCameraPreview.capturePhoto(new CameraPreview.PhotoCallback() {
             @Override
             public void onCapture(@Nullable final byte[] jpeg) {
                 post(new Runnable() {

@@ -68,6 +68,8 @@ class CameraPreview : FrameLayout, CameraEvents {
     var displayOrientation: Int = 0
     var previewOrientation: Int = 0
     var captureOrientation: Int = 0
+
+    private val shotCounter = java.util.concurrent.atomic.AtomicLong()
     var previewSize: CameraSize = CameraSize(0, 0)
     var surfaceSize: CameraSize = CameraSize(0, 0)
         get() {
@@ -200,9 +202,11 @@ class CameraPreview : FrameLayout, CameraEvents {
         closeCamera()
     }
 
-    fun capturePhoto(callback: PhotoCallback) {
+    /** Takes a photo and returns the id of the shot, which [Listener.onRawPhoto] repeats for the DNG that comes with it. */
+    fun capturePhoto(callback: PhotoCallback): Long {
+        val shotId = shotCounter.incrementAndGet()
         cameraApi.setFlash(flash)
-        cameraApi.setRawOrientation(captureOrientation)
+        cameraApi.setNextShot(shotId, captureOrientation)
         cameraApi.capturePhoto { captured ->
             if (captured == null) {
                 // The shot failed: say so now instead of leaving the caller to wait.
@@ -217,6 +221,7 @@ class CameraPreview : FrameLayout, CameraEvents {
                 callback.onCapture(transformedBytes)
             }
         }
+        return shotId
     }
 
     fun hasFlash(): Boolean {
@@ -309,8 +314,8 @@ class CameraPreview : FrameLayout, CameraEvents {
         listener?.onSubjectTooClose(tooClose, betterZoomStop)
     }
 
-    override fun onRawPhoto(dng: ByteArray) {
-        listener?.onRawPhoto(dng)
+    override fun onRawPhoto(dng: ByteArray, shotId: Long) {
+        listener?.onRawPhoto(dng, shotId)
     }
 
     override fun onCameraClosed() {
@@ -482,7 +487,7 @@ class CameraPreview : FrameLayout, CameraEvents {
         fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?)
 
         /** The DNG that comes with a photo, on a background thread; see [CameraEvents.onRawPhoto]. */
-        fun onRawPhoto(dng: ByteArray)
+        fun onRawPhoto(dng: ByteArray, shotId: Long)
 
         /** The camera failed to open, or its preview failed to start; [message] says which. */
         fun onError(message: String)

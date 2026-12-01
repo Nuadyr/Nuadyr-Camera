@@ -6,7 +6,7 @@ import android.media.ExifInterface
 object RawCapture {
 
     /** Master switch. Off keeps the session to preview plus JPEG, as before. */
-    const val ENABLED = true
+    const val ENABLED = false
 
     /** The EXIF orientation that turns a RAW frame upright, from the clockwise [degrees] the JPEG is rotated by. */
     fun exifOrientation(degrees: Int): Int = when (((degrees % FULL_TURN) + FULL_TURN) % FULL_TURN) {

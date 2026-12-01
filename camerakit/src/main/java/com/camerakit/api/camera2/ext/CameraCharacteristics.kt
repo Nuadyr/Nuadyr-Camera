@@ -193,13 +193,13 @@ fun CameraCharacteristics.supportsManualSensor(): Boolean {
             ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
 }
 
-/** The largest RAW_SENSOR size the camera outputs, or null when it has the RAW capability on no stream. */
+/** The RAW_SENSOR sizes the camera outputs; empty when it lacks the RAW capability or lists none. */
 @RequiresApi(21)
-fun CameraCharacteristics.largestRawSize(): CameraSize? {
+fun CameraCharacteristics.getRawSizes(): Array<CameraSize> {
     val hasRaw = get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
             ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
-    if (!hasRaw) return null
+    if (!hasRaw) return emptyArray()
     val sizes = get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(ImageFormat.RAW_SENSOR) ?: return null
-    return sizes.maxByOrNull { it.width.toLong() * it.height }?.let { CameraSize(it.width, it.height) }
+            ?.getOutputSizes(ImageFormat.RAW_SENSOR) ?: return emptyArray()
+    return sizes.map { CameraSize(it.width, it.height) }.toTypedArray()
 }
