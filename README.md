@@ -2,7 +2,7 @@
 
 # Nuadyr Camera: Minimal Open-Source Android Camera App
 
-**Nuadyr Camera is a free, open-source photo camera for Android 15 and newer.** It takes sharp, unprocessed JPEGs with true optical lens zoom, exposure control, a level, a grid and a timer, and it has no internet access, no ads and no account.
+**Nuadyr Camera is a free, open-source photo camera for Android 15 and newer.** It takes sharp, lossless PNG photos with true optical lens zoom, exposure control, a level, a grid and a timer, and it has no internet access, no ads and no account.
 
 [![CI](https://github.com/Nuadyr/Nuadyr-Camera/actions/workflows/ci.yml/badge.svg)](https://github.com/Nuadyr/Nuadyr-Camera/actions/workflows/ci.yml)
 
@@ -17,7 +17,7 @@ Requires **Android 15 (API 35) or newer**.
 ## Features
 
 - **True optical zoom**: one button per physical lens (for example 0.5×, 1×, 3×) and a pinch that jumps between lenses with a haptic tick. Zoom never rests between lenses, so it is never a blurry sensor crop.
-- **Untouched photos**: the app saves the camera's own JPEG at quality 100. The only step before saving is a lossless rotation; nothing is decoded and re-encoded.
+- **Lossless PNG photos**: every photo, on every lens, is saved as a PNG that holds exactly the pixels of the camera's own quality 100 JPEG. The camera's picture is not edited, but the file is no longer the original JPEG: it is decoded and written again as PNG, so it is much larger and slower to save, and the app does not copy the JPEG's EXIF data into it. This does not need RAW, so it is the same on lenses that cannot deliver it.
 - **Low light assist**: in very dark scenes the shot waits for autofocus and for a steady hand, then keeps the sharpest of three frames. No pixel is altered.
 - **Exposure compensation**: a slider in the camera's own EV steps, with a reset button.
 - **Timer**: off, 3 s or 10 s with a large countdown.
@@ -33,7 +33,7 @@ Requires **Android 15 (API 35) or newer**.
 - No `INTERNET` permission: the app cannot send anything off your phone.
 - The only permission is **Camera**. No storage, microphone or location permissions.
 - No ads, no account, no analytics, no backups of app data.
-- Photos are saved with `MediaStore` to `Pictures/Nuadyr Camera` as `Nuadyr_<timestamp>.jpg`.
+- Photos are saved with `MediaStore` to `Pictures/Nuadyr Camera` as `Nuadyr_<timestamp>.png`.
 
 ## What it does not do
 
@@ -63,7 +63,7 @@ Every module sets API 35 (Android 15) as its minimum.
 Optical only. The app asks the camera for exact lens stops and never for a cropped ratio in between.
 
 ### Does it process or beautify photos?
-No. The JPEG the camera produces is the JPEG that is saved.
+No. The picture the camera produces is the picture that is saved: its JPEG is stored as a lossless PNG without any change to the pixels. If the PNG cannot be made, the original JPEG is saved instead, so a photo is never lost.
 
 ### Where are my photos?
 In `Pictures/Nuadyr Camera`, visible in any gallery app.
