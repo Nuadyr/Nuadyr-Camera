@@ -156,13 +156,19 @@ class Camera1(eventsDelegate: CameraEvents) :
     }
 
     @Synchronized
-    override fun capturePhoto(callback: (jpeg: ByteArray) -> Unit) {
+    override fun capturePhoto(callback: (jpeg: ByteArray?) -> Unit) {
         val camera = camera
-        if (camera != null) {
+        if (camera == null) {
+            callback(null)
+            return
+        }
+        try {
             camera.takePicture(null, null) { data, _ ->
                 callback(data)
                 camera.startPreview()
             }
+        } catch (e: RuntimeException) {
+            callback(null)
         }
     }
 

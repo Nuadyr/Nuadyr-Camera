@@ -38,7 +38,12 @@ interface CameraActions {
      */
     fun setZoomStop(ratio: Float)
 
-    fun capturePhoto(callback: (jpeg: ByteArray) -> Unit)
+    /**
+     * Takes a photo. [callback] is called once, on the camera thread, with the JPEG, or with null as soon as the
+     * shot is known to have failed (the preview was not running, the camera refused or failed the still, the camera
+     * was released mid-shot), so the caller does not have to wait for a timeout to find out.
+     */
+    fun capturePhoto(callback: (jpeg: ByteArray?) -> Unit)
 
 
 }

@@ -50,7 +50,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var previewRequestBuilder: CaptureRequest.Builder? = null
 
     private var imageReader: ImageReader? = null
-    private var photoCallback: ((jpeg: ByteArray) -> Unit)? = null
+
+    // The app's callback for the shot in progress: the JPEG, or null when the shot failed (see failShot). Every
+    // write happens on the camera thread (capturePhoto posts its body there), so the shot state lives on one thread;
+    // it is volatile only because captureBusy() may be asked from another one.
+    @Volatile
+    private var photoCallback: ((jpeg: ByteArray?) -> Unit)? = null
 
     private var flash: CameraFlash = CameraFlash.OFF
     private var previewStarted = false
@@ -132,6 +137,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private val jpegWarmup = JpegWarmup()
     private var framesSinceSession = 0
     private var warmupAnnounce = false
+    @Volatile
     private var deferredShot = false
     private val warmupWatchdog = Runnable { onWarmupTimeout() }
 
@@ -309,6 +315,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun release() {
         sessionGeneration++
+        failShotOnCameraThread("The camera was released")
         cancelBurst()
         cancelProbing()
         resetWarmup()
@@ -655,6 +662,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun stopPreview() {
         sessionGeneration++
+        failShotOnCameraThread("The preview was stopped")
         cancelBurst()
         cancelProbing()
         resetWarmup()
@@ -1169,9 +1177,24 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         }
     }
 
-    @Synchronized
-    override fun capturePhoto(callback: (jpeg: ByteArray) -> Unit) {
-        this.photoCallback = callback
+    /**
+     * Takes a photo. The work is posted to the camera thread, which is where the capture callbacks run, so the shot
+     * state ([photoCallback], [deferredShot], [burst], [captureState]) is only ever touched from one thread. [callback]
+     * is called once on that thread: with the JPEG, or with null as soon as the shot is known to have failed.
+     */
+    override fun capturePhoto(callback: (jpeg: ByteArray?) -> Unit) {
+        cameraHandler.post { beginShot(callback) }
+    }
+
+    /** Camera thread only. The body of [capturePhoto]. */
+    private fun beginShot(callback: (jpeg: ByteArray?) -> Unit) {
+        // A shot still waiting is replaced by this one: it is told so, instead of being left to wait for ever.
+        val replaced = photoCallback
+        photoCallback = callback
+        if (replaced != null) {
+            Log.w("Camera2", "A new shot replaced one that had not finished")
+            replaced(null)
+        }
         latency.onShutterPressed(SystemClock.uptimeMillis())
         cancelBurst()
         if (jpegWarmup.isRunning) {
@@ -1180,6 +1203,26 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             return
         }
         startShot()
+    }
+
+    /**
+     * Ends the shot in progress as a failure and tells the app at once, so it does not sit out its own timeout with
+     * the shutter disabled. Does nothing when no shot is waiting, so every failure path can call it. Camera thread
+     * only (see [failShotOnCameraThread] for the callers that are not).
+     */
+    private fun failShot(reason: String) {
+        val callback = photoCallback ?: return
+        photoCallback = null
+        cancelBurst()
+        deferredShot = false
+        captureState = STATE_PREVIEW
+        Log.w("Camera2", "The shot failed: $reason")
+        callback(null)
+    }
+
+    /** [failShot] for [release], [stopPreview] and the like, which run on the app's thread. */
+    private fun failShotOnCameraThread(reason: String) {
+        cameraHandler.post { failShot(reason) }
     }
 
     /** Starts the shot the app asked for with [capturePhoto], once nothing is in its way. */
@@ -1215,6 +1258,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     } catch (e: Exception) {
                         Log.e("Camera2", "Pre-capture failed", e)
                         unlockFocus()
+                        failShot("The pre-capture could not run")
                     }
                 }
                 return
@@ -1233,14 +1277,25 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
                 afTriggered = false
                 captureState = STATE_PREVIEW
+                Log.e("Camera2", "Could not lock the focus", e)
+                failShot("The focus could not be locked")
             }
+        } else {
+            failShot("The preview is not running")
         }
     }
 
     private fun runPreCaptureSequence() {
         val previewRequestBuilder = previewRequestBuilder
         val captureSession = captureSession
-        if (previewRequestBuilder != null && captureSession != null) {
+        if (previewRequestBuilder == null || captureSession == null) {
+            unlockFocus()
+            failShot("The preview stopped before the pre-capture")
+            return
+        }
+        // This also runs from the capture callback, where an exception would end the camera thread: it fails the
+        // shot instead.
+        try {
             // The torch is set BEFORE the trigger so the pre-capture meters under the light the still will have.
             previewRequestBuilder.set(CaptureRequest.FLASH_MODE, when (effectiveFlash()) {
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_TORCH
@@ -1258,7 +1313,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, null)
             }
             captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
-
+        } catch (e: Exception) {
+            Log.e("Camera2", "Pre-capture failed", e)
+            unlockFocus()
+            failShot("The pre-capture could not run")
         }
     }
 
@@ -1272,7 +1330,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val captureSession = captureSession
         val cameraDevice = cameraDevice
         val imageReader = imageReader
-        if (captureSession != null && cameraDevice != null && imageReader != null) {
+        if (captureSession == null || cameraDevice == null || imageReader == null) {
+            unlockFocus()
+            failShot("The camera closed before the still was taken")
+            return
+        }
+
+        // Also reached from the capture callback, where an exception would end the camera thread: it fails the shot.
+        try {
             val captureBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             captureBuilder.addTarget(imageReader.surface)
             applyContinuousAf(captureBuilder)
@@ -1305,16 +1370,23 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                             unlockFocus()
                         }
 
-                        // A failed still must release the focus lock too, or the lock outlives the capture.
+                        // A failed still must release the focus lock too, or the lock outlives the capture. No JPEG
+                        // will follow it, so the shot fails now.
                         override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
                             unlockFocus()
+                            failShot("The camera failed the still (reason ${failure.reason})")
                         }
                     }, cameraHandler)
                 } catch (e: Exception) {
                     Log.e("Camera2", "Still capture failed", e)
                     unlockFocus()
+                    failShot("The still could not be sent to the camera")
                 }
             }, delay)
+        } catch (e: Exception) {
+            Log.e("Camera2", "Could not set up the still capture", e)
+            unlockFocus()
+            failShot("The still request could not be built")
         }
     }
 
@@ -1632,9 +1704,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * set, and the finished JPEG arrives through [extensionImageReader] (see [deliverExtensionPhoto]).
      */
     private fun captureExtensionStill() {
-        val session = extensionSession ?: return
-        val cameraDevice = cameraDevice ?: return
-        val reader = extensionImageReader ?: return
+        val session = extensionSession
+        val cameraDevice = cameraDevice
+        val reader = extensionImageReader
+        if (session == null || cameraDevice == null || reader == null) {
+            failShot("The extension session is not running")
+            return
+        }
         val keys = extensionRequestKeys
         try {
             val builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
@@ -1651,6 +1727,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             session.capture(builder.build(), cameraExecutor, extensionCaptureCallback)
         } catch (e: Exception) {
             Log.e("Camera2", "Extension still capture failed", e)
+            failShot("The extension still could not be taken")
         }
     }
 
@@ -1941,7 +2018,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         jpegWarmup.reset()
         framesSinceSession = 0
         warmupAnnounce = false
-        deferredShot = false
+        // A shot that waited for the warm-up has nothing left to start it: it fails now, on the camera thread (this
+        // runs on the app's thread too), rather than being dropped with its callback still waiting.
+        if (deferredShot) failShotOnCameraThread("The session restarted while the shot waited for the warm-up")
     }
 
     // ---------------------------------------------------------------------------------------------------------------

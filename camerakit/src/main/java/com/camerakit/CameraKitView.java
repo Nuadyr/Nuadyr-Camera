@@ -223,9 +223,9 @@ public class CameraKitView extends GestureLayout {
 
         /**
          * @param view
-         * @param jpeg
+         * @param jpeg the photo's JPEG, or null when the shot failed
          */
-        void onImage(CameraKitView view, byte[] jpeg);
+        void onImage(CameraKitView view, @Nullable byte[] jpeg);
 
     }
 
@@ -596,7 +596,7 @@ public class CameraKitView extends GestureLayout {
     public void captureImage(final ImageCallback callback) {
         mCameraPreview.capturePhoto(new CameraPreview.PhotoCallback() {
             @Override
-            public void onCapture(@NotNull final byte[] jpeg) {
+            public void onCapture(@Nullable final byte[] jpeg) {
                 post(new Runnable() {
                     @Override
                     public void run() {

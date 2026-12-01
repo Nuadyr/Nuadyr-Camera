@@ -202,9 +202,14 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     fun capturePhoto(callback: PhotoCallback) {
         cameraApi.setFlash(flash)
-        cameraApi.capturePhoto {
+        cameraApi.capturePhoto { captured ->
+            if (captured == null) {
+                // The shot failed: say so now instead of leaving the caller to wait.
+                callback.onCapture(null)
+                return@capturePhoto
+            }
             cameraApi.cameraHandler.post {
-                val jpeg = Jpeg(it)
+                val jpeg = Jpeg(captured)
                 jpeg.rotate(captureOrientation)
                 val transformedBytes = jpeg.jpegBytes
                 jpeg.release()
@@ -270,7 +275,8 @@ class CameraPreview : FrameLayout, CameraEvents {
     }
 
     interface PhotoCallback {
-        fun onCapture(jpeg: ByteArray)
+        /** The photo's JPEG, or null when the shot failed. */
+        fun onCapture(jpeg: ByteArray?)
     }
 
     // CameraEvents:

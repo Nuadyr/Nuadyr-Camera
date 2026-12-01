@@ -291,9 +291,12 @@ class CameraController(context: Context) {
         isFront = view.facing == CameraKit.FACING_FRONT
     }
 
-    /** Takes a picture and returns its JPEG bytes, or null if the camera never delivered one. */
+    /**
+     * Takes a picture and returns its JPEG bytes, or null if the camera reported that the shot failed (at once) or
+     * never delivered one (after [CAPTURE_TIMEOUT_MILLIS]).
+     */
     suspend fun capture(): ByteArray? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
-        suspendCancellableCoroutine<ByteArray> { continuation ->
+        suspendCancellableCoroutine<ByteArray?> { continuation ->
             view.captureImage { _, jpeg ->
                 if (continuation.isActive) continuation.resume(jpeg)
             }
