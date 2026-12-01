@@ -10,8 +10,12 @@ package com.camerakit.api.camera2.ext
  */
 object ExposureCap {
 
-    /** Master switch. Off leaves auto exposure in charge of every still. */
-    const val ENABLED = true
+    /**
+     * Master switch. Off leaves auto exposure in charge of every still, so the photo is metered the way the
+     * viewfinder was. On, the cap switches auto exposure off for the still and raises the ISO: a grainier photo
+     * that no longer matches the preview. Off by default for that reason.
+     */
+    const val ENABLED = false
 
     /** 1/60 s, the slowest shutter a handheld still is asked for. */
     const val HANDHELD_SHUTTER_CAP_NS = 16_666_666L

@@ -1647,12 +1647,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         applyNoiseAndEdge(builder, characteristics)
         setHighQuality(builder, characteristics, CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,
                 CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
-        setHighQuality(builder, characteristics, CameraCharacteristics.SHADING_AVAILABLE_MODES,
-                CaptureRequest.SHADING_MODE, CaptureRequest.SHADING_MODE_HIGH_QUALITY)
-        setHighQuality(builder, characteristics, CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
-                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
-        setHighQuality(builder, characteristics, CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES,
-                CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+        // Shading, aberration and tonemap are left to the camera's own still template, so the photo keeps the look
+        // the camera tuned for the viewfinder instead of ours.
         if (characteristics.supportsZsl()) {
             // ZSL answers a still with an older preview-pipeline frame: no full-quality noise reduction and an
             // exposure that was never metered for the photo. It also cannot carry a flash. Quality wins here, so it
@@ -1715,7 +1711,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /**
      * Noise reduction against sharpness. Both fight each other: strong noise reduction smooths away fine detail
      * (the waxy look), and strong edge enhancement sharpens the noise too. Noise reduction follows
-     * [STILL_NOISE_REDUCTION_ORDER] (fast first: the high quality mode smears texture in a single frame), and the
+     * [STILL_NOISE_REDUCTION_ORDER] (high quality first, as the viewfinder gets frame averaging a still does not), and the
      * automatic part is the edge enhancement:
      *  - Bright scene (low ISO, short exposure): high quality edge enhancement for the most detail.
      *  - Dark scene (see [lowLightDetector]): the lighter edge enhancement, so it does not bring the remaining
@@ -2695,13 +2691,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private const val DNG_HEADER_SLACK_BYTES = 1 shl 20
 
         /**
-         * Noise reduction modes for stills, first supported one wins. FAST / MINIMAL keep the texture the high quality
-         * mode smears in a single frame, at the price of more visible grain. Put HIGH_QUALITY first to compare.
+         * Noise reduction modes for stills, first supported one wins. High quality first: a still is one frame with
+         * none of the frame averaging the viewfinder gets, so it needs the camera's strongest noise reduction to
+         * look as clean as the preview does.
          */
         private val STILL_NOISE_REDUCTION_ORDER = intArrayOf(
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
                 CaptureRequest.NOISE_REDUCTION_MODE_FAST,
-                CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL,
-                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
     }
 
     private class Attributes(cameraCharacteristics: CameraCharacteristics,
