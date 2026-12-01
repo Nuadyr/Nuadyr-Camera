@@ -1,0 +1,35 @@
+package com.camerakit.api.camera2.ext
+
+/**
+ * The rules of the low light still assist, kept apart from [com.camerakit.api.camera2.Camera2] so they can be
+ * tested without a camera.
+ *
+ * The assist changes WHICH frame of a short burst is kept. It waits for neither focus nor a steady phone: the shot
+ * is taken at once and the sharpest of the burst's frames is the one saved. It never changes what a frame contains: the capture request, resolution and
+ * JPEG quality are the ones a single shot uses, and the saved file is one of the camera's own JPEGs, untouched. In
+ * every case that is not a dark rear camera shot without flash, nothing here applies and the capture is the same as
+ * it was before the assist existed.
+ */
+object LowLightAssist {
+
+    /** Master switch. Off restores the single-shot capture in every scene. */
+    const val ENABLED = true
+
+    /** Frames taken in a burst; the sharpest is kept. */
+    const val BURST_FRAMES = 3
+
+    /** The longest the camera gets to deliver one frame of the burst (capture result and JPEG). */
+    const val FRAME_TIMEOUT_MILLIS = 3_000L
+
+    /** The longest the whole burst may take once the first frame is fired; the frames in hand are used after it. */
+    const val BURST_TIMEOUT_MILLIS = 8_000L
+
+    /** True when this shot uses the assist. Any other case takes the unchanged single-shot path. */
+    fun shouldAssist(enabled: Boolean = ENABLED,
+                     veryLowLight: Boolean,
+                     flashOn: Boolean,
+                     extensionActive: Boolean,
+                     rearCamera: Boolean): Boolean {
+        return enabled && veryLowLight && !flashOn && !extensionActive && rearCamera
+    }
+}
