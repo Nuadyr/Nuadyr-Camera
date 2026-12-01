@@ -183,7 +183,7 @@ class CameraController(context: Context) {
             override fun onClosed() {
                 flashAvailable = false
                 extensions = emptyList()
-                lensInfo = emptyList()
+                this@CameraController.lensInfo = emptyList()
                 subjectTooClose = false
                 closerLensStop = null
                 focused = false
