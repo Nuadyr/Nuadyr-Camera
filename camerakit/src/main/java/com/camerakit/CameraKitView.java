@@ -20,6 +20,7 @@ import com.camerakit.type.CameraExtension;
 import com.camerakit.type.CameraFacing;
 import com.camerakit.type.CameraFlash;
 import com.camerakit.type.CameraSize;
+import com.camerakit.type.LensInfo;
 import jpegkit.Jpeg;
 
 import org.jetbrains.annotations.NotNull;
@@ -105,6 +106,20 @@ public class CameraKitView extends GestureLayout {
          * the zoom stops are final once it is false again.
          */
         default void onCalibrationChanged(boolean active) {
+        }
+
+        /**
+         * What is known per lens changed (a calibration, the extension probing or a photo size decided something);
+         * read it again with {@link CameraKitView#getLensInfo()}.
+         */
+        default void onLensInfoChanged() {
+        }
+
+        /**
+         * The subject is nearer than the lens in use can focus ({@code tooClose} true) or no longer is.
+         * {@code betterZoomStop} is the zoom stop of a lens that focuses clearly closer, or null when none does.
+         */
+        default void onSubjectTooClose(boolean tooClose, @Nullable Float betterZoomStop) {
         }
 
     }
@@ -349,6 +364,30 @@ public class CameraKitView extends GestureLayout {
                     public void run() {
                         if (mCameraListener != null) {
                             mCameraListener.onCalibrationChanged(active);
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onLensInfoChanged() {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mCameraListener != null) {
+                            mCameraListener.onLensInfoChanged();
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onSubjectTooClose(final boolean tooClose, @Nullable final Float betterZoomStop) {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mCameraListener != null) {
+                            mCameraListener.onSubjectTooClose(tooClose, betterZoomStop);
                         }
                     }
                 });
@@ -867,6 +906,18 @@ public class CameraKitView extends GestureLayout {
     @NonNull
     public float[] getZoomStops() {
         return mCameraPreview.getZoomStops();
+    }
+
+    /**
+     * @return what the open camera knows about the lens behind each zoom stop, in the order of
+     * {@link #getZoomStops()}: its own optical stabilisation and flash, closest focus, field of view, photo size, the
+     * ratio it switches down at, and which extensions really run on it. Empty before the camera has opened and for a
+     * camera that does not report it. Some of it is only final once the first-launch calibration is over
+     * ({@link CameraListener#onLensInfoChanged()}).
+     */
+    @NonNull
+    public List<LensInfo> getLensInfo() {
+        return mCameraPreview.getLensInfo();
     }
 
     /** @return the lowest index; 0 before the camera has opened or when it has no exposure compensation */

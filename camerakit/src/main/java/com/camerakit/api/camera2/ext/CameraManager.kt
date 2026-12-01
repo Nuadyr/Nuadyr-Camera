@@ -65,3 +65,19 @@ fun CameraManager.getZoomStops(cameraId: String, characteristics: CameraCharacte
     Log.i("Camera2", "Camera $cameraId zoom stops ${stops.ratios} on lenses ${stops.physicalIds}")
     return stops
 }
+
+/**
+ * The profile of every lens behind the camera [cameraId], by physical camera id, each read from the lens's own
+ * characteristics. A lens whose characteristics cannot be read is left out. A camera that is not a logical
+ * multi-camera has no physical ids and gives an empty map; its own profile comes from
+ * [CameraCharacteristics.toLensProfile] with its own id.
+ */
+@RequiresApi(31)
+fun CameraManager.getLensProfiles(characteristics: CameraCharacteristics): Map<String, LensProfile> {
+    val profiles = LinkedHashMap<String, LensProfile>()
+    for (physicalId in characteristics.physicalCameraIds) {
+        val physical = runCatching { getCameraCharacteristics(physicalId) }.getOrNull() ?: continue
+        profiles[physicalId] = physical.toLensProfile(physicalId)
+    }
+    return profiles
+}

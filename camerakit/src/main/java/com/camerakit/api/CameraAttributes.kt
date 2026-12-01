@@ -4,6 +4,7 @@ import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
+import com.camerakit.type.LensInfo
 
 interface CameraAttributes {
 
@@ -30,5 +31,14 @@ interface CameraAttributes {
      * has just 1.0. Only these ratios are ever requested, so zoom never falls between lenses as a sensor crop.
      */
     val zoomStops: FloatArray
+
+    /**
+     * What the camera knows about the lens behind each zoom stop, in the order of [zoomStops]: its own optical
+     * stabilisation and flash, closest focus, field of view, photo size, the ratio it switches down at, and which
+     * extensions really run on it. Empty for Camera1. Some of it is only known once the first-launch calibration is
+     * done and is then announced through [CameraEvents.onLensInfoChanged].
+     */
+    val lenses: List<LensInfo>
+        get() = emptyList()
 
 }

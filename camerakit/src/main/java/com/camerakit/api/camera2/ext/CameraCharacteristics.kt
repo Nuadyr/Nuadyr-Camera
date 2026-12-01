@@ -131,3 +131,57 @@ fun CameraCharacteristics.getBinnedStream(): BinnedStream {
 
     return if (active == null || active.area() <= 0) BinnedStream.UNKNOWN else BinnedStream(active, full)
 }
+
+/** Closest focus distance in diopters (1 over metres); 0 for a fixed-focus lens or when the camera reports none. */
+@RequiresApi(21)
+fun CameraCharacteristics.getMinimumFocusDiopters(): Float {
+    return get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+}
+
+/** True when the camera reports a flash unit. */
+@RequiresApi(21)
+fun CameraCharacteristics.hasFlashUnit(): Boolean {
+    return get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+}
+
+/** True when the camera lists [CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE] as a request key it accepts. */
+@RequiresApi(21)
+fun CameraCharacteristics.acceptsOpticalStabilizationKey(): Boolean {
+    return availableCaptureRequestKeys.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)
+}
+
+/** Diagonal of a 35 mm frame, the reference for an equivalent focal length. */
+private const val FULL_FRAME_DIAGONAL_MM = 43.27f
+
+/**
+ * What this camera reports about its own lens, see [LensProfile]. [physicalId] is the id the characteristics belong to.
+ * Nothing here needs a frame; a value the camera does not report is zero (or false).
+ */
+@RequiresApi(31)
+fun CameraCharacteristics.toLensProfile(physicalId: String): LensProfile {
+    val focalLength = get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f
+    val physical = get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+    val pixelArray = get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+    val active = get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+
+    // The physical size is that of the whole pixel array; the active area (what frames are cut from) is a share of it.
+    var widthMm = physical?.width ?: 0f
+    var heightMm = physical?.height ?: 0f
+    if (physical != null && pixelArray != null && active != null && pixelArray.width > 0 && pixelArray.height > 0) {
+        widthMm = physical.width * active.width() / pixelArray.width
+        heightMm = physical.height * active.height() / pixelArray.height
+    }
+    val diagonal = if (physical != null) kotlin.math.hypot(physical.width, physical.height) else 0f
+    val equivalent = if (focalLength > 0f && diagonal > 0f) focalLength * FULL_FRAME_DIAGONAL_MM / diagonal else 0f
+
+    return LensProfile(
+            physicalId = physicalId,
+            focalLengthMm = focalLength,
+            equivalentFocalLength = equivalent,
+            sensorWidthMm = widthMm,
+            sensorHeightMm = heightMm,
+            hasOpticalStabilisation = supportsOpticalStabilization(),
+            hasFlash = hasFlashUnit(),
+            minFocusDiopters = getMinimumFocusDiopters(),
+            binned = getBinnedStream())
+}

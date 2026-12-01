@@ -13,6 +13,7 @@ import android.hardware.camera2.*
 import android.hardware.camera2.params.ExtensionSessionConfiguration
 import android.hardware.camera2.params.OutputConfiguration
 import android.media.ImageReader
+import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import android.util.Log
@@ -27,6 +28,7 @@ import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
+import com.camerakit.type.LensInfo
 import java.util.concurrent.Executor
 import kotlin.math.sqrt
 
@@ -110,6 +112,62 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // The physical lens that last reported itself active; only used to log a lens change.
     private var lastActivePhysicalId: String? = null
 
+    // What each physical lens reports about itself (see LensProfile), read once when the camera opens from the lens's
+    // own characteristics, and the same facts put together per zoom stop for the app (see LensInfo).
+    private var openCameraId: String? = null
+    private var lensProfiles: Map<String, LensProfile> = emptyMap()
+    private var ownLensProfile: LensProfile? = null
+    private var lensInfo: List<LensInfo> = emptyList()
+
+    // Latency (see LatencyTracker): time to first frame, shutter lag, and the pre-capture timeout learned from how the
+    // camera answers. What is learned is kept per camera between launches.
+    private val latency = LatencyTracker()
+    private val latencyPrefs: SharedPreferences =
+            context.applicationContext.getSharedPreferences(LATENCY_PREFS, Context.MODE_PRIVATE)
+    private var previewRequestedAt = 0L
+    private var precaptureStartedAt = 0L
+    private var precaptureSawSearching = false
+
+    // The throwaway still that warms up the JPEG pipeline (see JpegWarmup). A shot pressed while it runs waits for it.
+    private val jpegWarmup = JpegWarmup()
+    private var framesSinceSession = 0
+    private var warmupAnnounce = false
+    private var deferredShot = false
+    private val warmupWatchdog = Runnable { onWarmupTimeout() }
+
+    // A change of lens that needs another JPEG size, held back while a shot is in progress.
+    private var pendingPhotoResize = false
+
+    // Lens switch hysteresis: after a lens is calibrated going up, the ratio at which the camera moves back down from
+    // it is measured too (see LensHysteresisProbe). Runs inside the first-launch calibration.
+    private val hysteresisQueue = ArrayDeque<Int>()
+    private var hysteresisProbe: LensHysteresisProbe? = null
+    private var hysteresisIndex = -1
+
+    // Extension probing: every extension is started on every lens once, and what worked is remembered per device
+    // build in [probePrefs]. It runs inside the first-launch calibration, with the app blocked, because an extension
+    // session replaces the regular preview session while it runs.
+    private val probePrefs: SharedPreferences =
+            context.applicationContext.getSharedPreferences(EXTENSION_PROBE_PREFS, Context.MODE_PRIVATE)
+    private var probePlan: ExtensionProbePlan? = null
+
+    @Volatile
+    private var probing = false
+    private var probeCombo: ExtensionProbePlan.Combo? = null
+    private var probeAttempt = 0
+    private var probeGeneration = 0
+    private var probeSession: CameraExtensionSession? = null
+    private var closingProbeSession: CameraExtensionSession? = null
+    private var probeReader: ImageReader? = null
+    private var probeSurface: Surface? = null
+    private var probeNextStep: (() -> Unit)? = null
+    private val probeTimeout = Runnable { onProbeTimeout() }
+    private val probeCloseTimeout = Runnable { runProbeNextStep() }
+    private val probeBudgetTimeout = Runnable { stopProbing("out of time") }
+
+    // Turns the autofocus of single frames into one steady "too close" state for the app.
+    private val tooCloseDetector = TooCloseDetector()
+
     // Lens calibration (see LensCalibration). The first time a camera is opened on a device, every lens stop is
     // checked while the first preview runs: the switch ratio of each lens is searched for and then remembered per
     // camera and lens in [calibrationPrefs]. The app keeps its controls blocked meanwhile (onCalibrationChanged).
@@ -168,6 +226,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 ?: throw IllegalStateException("This device has no $facing camera")
         Log.i("Camera2", "Opening the $facing camera (id $cameraId)")
         val cameraCharacteristics = cameraManager.getCameraCharacteristics(cameraId)
+        openCameraId = cameraId
+        latency.restore(latencyPrefs.getString(cameraId, null))
+        latency.onOpenStart(SystemClock.uptimeMillis())
         val binnedStream = cameraCharacteristics.getBinnedStream()
         // Only the back camera has lenses to move between; the front camera stays at its single stop.
         val estimatedStops = if (facing == CameraFacing.BACK) {
@@ -175,7 +236,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         } else {
             ZoomStops.SINGLE
         }
-        val zoomStops = prepareCalibration(cameraId, estimatedStops, cameraCharacteristics)
+        // Every lens is read from its own characteristics (OIS, flash, closest focus, sensor, binned readout). This
+        // needs no frames. A camera that is not a logical multi-camera has no physical lenses: its own profile is used.
+        lensProfiles = if (facing == CameraFacing.BACK) cameraManager.getLensProfiles(cameraCharacteristics) else emptyMap()
+        ownLensProfile = cameraCharacteristics.toLensProfile(cameraId)
         // Extensions are optional: a camera without any, or an OEM extension service that does not answer, just
         // leaves this empty and the regular session is used. The query is timed because it asks a vendor service.
         val extensionQueryStart = SystemClock.uptimeMillis()
@@ -183,6 +247,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val extensions: Array<CameraExtension> =
                 extensionCharacteristics?.getUsableExtensions() ?: emptyArray<CameraExtension>()
         Log.i("Camera2", "Extension query for the $facing camera took ${SystemClock.uptimeMillis() - extensionQueryStart} ms")
+        val zoomStops = prepareCalibration(cameraId, estimatedStops, cameraCharacteristics, extensions)
         cameraManager.whenDeviceAvailable(cameraId, cameraHandler) {
             openDevice(cameraId, facing, cameraCharacteristics, binnedStream, zoomStops, extensionCharacteristics, extensions)
         }
@@ -198,14 +263,17 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         try {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(cameraDevice: CameraDevice) {
-                    val cameraAttributes = Attributes(cameraCharacteristics, facing, extensions, binnedStream, zoomStops)
                     this@Camera2.binnedStream = binnedStream
                     this@Camera2.zoomStops = zoomStops
                     lastActivePhysicalId = null
                     this@Camera2.cameraDevice = cameraDevice
-                    this@Camera2.cameraAttributes = cameraAttributes
                     this@Camera2.cameraCharacteristics = cameraCharacteristics
                     this@Camera2.extensionCharacteristics = extensionCharacteristics
+                    val cameraAttributes = Attributes(cameraCharacteristics, facing, extensions, binnedStream, zoomStops,
+                            buildLensInfo(cameraCharacteristics))
+                    this@Camera2.cameraAttributes = cameraAttributes
+                    lensInfo = cameraAttributes.lenses
+                    logLensInfo()
                     Log.i("Camera2", "The $facing camera is open")
                     // Before the camera is reported open, so the app blocks its controls before its first frame.
                     onCalibrationChanged(calibrating)
@@ -242,8 +310,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     override fun release() {
         sessionGeneration++
         cancelBurst()
+        cancelProbing()
+        resetWarmup()
+        saveLatency()
         assistedShot = false
         lowLightDetector.reset()
+        tooCloseDetector.reset()
         closeExtensionSession()
         cameraDevice?.close()
         cameraDevice = null
@@ -264,6 +336,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         calibrationQueue.clear()
         calibratingIndex = -1
         calibrationCameraId = null
+        hysteresisProbe = null
+        hysteresisQueue.clear()
+        hysteresisIndex = -1
+        probePlan = null
+        pendingPhotoResize = false
+        lensProfiles = emptyMap()
+        ownLensProfile = null
+        lensInfo = emptyList()
+        openCameraId = null
         previewSurfaceTexture = null
         imageReader?.close()
         imageReader = null
@@ -295,6 +376,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             // resume that was queued twice while the camera opened) would never report, and the caller would wait
             // for it until its timeout and then call a working preview failed.
             previewStarted = false
+            previewRequestedAt = SystemClock.uptimeMillis()
             previewSurfaceTexture = surfaceTexture
             val surface = Surface(surfaceTexture)
             // Extensions stay off while the lenses are calibrated: their sessions do not report the active lens.
@@ -321,6 +403,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                                     imageReader: ImageReader,
                                     attempt: Int = 0) {
         val generation = ++sessionGeneration
+        resetWarmup()
         val retry = { retryRegularPreview(cameraDevice, surfaceTexture, surface, attempt, generation) }
         try {
             cameraDevice.getCaptureSession(surface, imageReader, cameraHandler, onFailed = retry) { captureSession ->
@@ -573,6 +656,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     override fun stopPreview() {
         sessionGeneration++
         cancelBurst()
+        cancelProbing()
+        resetWarmup()
+        tooCloseDetector.reset()
 
         val captureSession = captureSession
         this.captureSession = null
@@ -608,6 +694,29 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     @Synchronized
     override fun setPhotoSize(size: CameraSize) {
         requestedPhotoSize = size
+        // The size asked for is the app's target; the reader gets the size the lens in use can deliver natively.
+        installPhotoReader(effectivePhotoSize(size))
+        // The photo size each lens takes follows the target, so the app is told when that changed what it was given.
+        val characteristics = cameraCharacteristics
+        if (characteristics != null && cameraAttributes != null && buildLensInfo(characteristics) != lensInfo) {
+            publishLensInfo()
+        }
+    }
+
+    /**
+     * The JPEG size to take on the lens in use for the app's [target]: the target itself when the lens's own binned
+     * readout holds it, otherwise the largest size of the same ratio that it does (see [LensPhotoSize]). Unchanged for
+     * a camera whose lenses are the same size, which is the usual case.
+     */
+    private fun effectivePhotoSize(target: CameraSize): CameraSize {
+        val sizes = cameraAttributes?.photoSizes ?: return target
+        val lens = currentLensProfile() ?: return target
+        if (!PER_LENS_PHOTO_SIZE) return target
+        return LensPhotoSize.pick(sizes.toList(), target, lens.binned)
+    }
+
+    /** Makes [size] the size of the JPEG reader. The body of what [setPhotoSize] always did. */
+    private fun installPhotoReader(size: CameraSize) {
         val previous = imageReader
         if (previous != null && previous.width == size.width && previous.height == size.height) {
             // Every preview start asks for the size again. Keep the reader instead of leaking a new one each time,
@@ -686,9 +795,69 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     @Synchronized
     override fun setZoomStop(ratio: Float) {
+        val before = zoomStops.nearest(zoomRatio)
         zoomRatio = ratio
+        if (zoomStops.nearest(zoomRatio) != before && tooCloseDetector.tooClose) {
+            // The hint belongs to the lens it was measured on.
+            tooCloseDetector.reset()
+            onSubjectTooClose(false, null)
+        }
         resendZoom()
+        resizePhotoForLens()
     }
+
+    /**
+     * The lens in use may need another JPEG size than the one before (see [effectivePhotoSize]). The reader's size is
+     * fixed when the session is configured, so a different size means a new session: the preview stops for a moment, so
+     * it only happens when the size really differs, never in the middle of a shot, and never during the calibration.
+     */
+    private fun resizePhotoForLens() {
+        if (!PER_LENS_PHOTO_SIZE || calibrating) return
+        val target = requestedPhotoSize ?: return
+        val reader = imageReader ?: return
+        val wanted = effectivePhotoSize(target)
+        if (reader.width == wanted.width && reader.height == wanted.height) {
+            pendingPhotoResize = false
+            return
+        }
+        if (extensionSession != null) return // an extension session has its own reader and sizes
+        val texture = previewSurfaceTexture
+        val device = cameraDevice
+        if (captureSession == null || texture == null || device == null) {
+            installPhotoReader(wanted) // nothing runs: the next start uses it
+            publishLensInfo()
+            return
+        }
+        if (captureBusy()) {
+            pendingPhotoResize = true
+            return
+        }
+        pendingPhotoResize = false
+        Log.i("Camera2", "Photo size ${reader.width}x${reader.height} becomes ${wanted.width}x${wanted.height} for the lens at ${zoomStops.nearest(zoomRatio)}x")
+        sessionGeneration++
+        val old = captureSession
+        captureSession = null
+        if (old != null) {
+            try {
+                old.stopRepeating()
+                old.abortCaptures()
+                old.close()
+            } catch (e: Exception) {
+            }
+        }
+        installPhotoReader(wanted)
+        publishLensInfo()
+        try {
+            startPreview(texture)
+        } catch (e: Exception) {
+            Log.e("Camera2", "Could not restart the preview for the new photo size", e)
+            onPreviewError()
+        }
+    }
+
+    /** True while a shot, or the warm-up still ahead of one, is in progress. */
+    private fun captureBusy(): Boolean =
+            captureState != STATE_PREVIEW || burst != null || photoCallback != null || jpegWarmup.isRunning || deferredShot
 
     /**
      * Re-sends the running preview request so the viewfinder moves to the lens straight away. Later photos pick the
@@ -700,6 +869,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (previewRequestBuilder != null && captureSession != null) {
             try {
                 applyZoom(previewRequestBuilder)
+                // The lens may have changed, and with it whether there is optical stabilisation to ask for.
+                applyStabilization(previewRequestBuilder)
                 captureSession.setRepeatingRequest(previewRequestBuilder.build(), captureCallback, cameraHandler)
             } catch (e: Exception) {
                 Log.e("Camera2", "Could not apply the zoom stop", e)
@@ -711,6 +882,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (extensionSession != null && extensionPreviewBuilder != null) {
             try {
                 applyZoom(extensionPreviewBuilder, extensionRequestKeys)
+                applyStabilization(extensionPreviewBuilder, extensionRequestKeys)
                 extensionSession.setRepeatingRequest(extensionPreviewBuilder.build(), cameraExecutor, extensionCaptureCallback)
             } catch (e: Exception) {
                 Log.e("Camera2", "Could not apply the zoom stop to the extension preview", e)
@@ -731,7 +903,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /** The ratio to send: the closest stop, or the ratio being tried while a lens is calibrated. */
-    private fun requestedRatio(): Float = calibration?.candidate ?: zoomStops.nearest(zoomRatio)
+    private fun requestedRatio(): Float =
+            hysteresisProbe?.candidate ?: calibration?.candidate ?: zoomStops.nearest(zoomRatio)
 
     /**
      * Decides which lens stops still need calibrating for this camera. Remembered ratios are applied to the stops
@@ -739,43 +912,72 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * A lens that was tried and could not be calibrated is remembered as the negative of its estimate, so that it is
      * not tried again at every launch (it is tried again if the estimate changes).
      */
-    private fun prepareCalibration(cameraId: String, stops: ZoomStops, characteristics: CameraCharacteristics): ZoomStops {
+    private fun prepareCalibration(cameraId: String,
+                                   stops: ZoomStops,
+                                   characteristics: CameraCharacteristics,
+                                   extensions: Array<CameraExtension>): ZoomStops {
         cameraHandler.removeCallbacks(calibrationTimeout)
         cameraHandler.removeCallbacks(releaseTimeout)
+        cancelProbing()
         releaseAfterPreview = false
         calibration = null
         calibrationQueue.clear()
+        hysteresisProbe = null
+        hysteresisQueue.clear()
+        hysteresisIndex = -1
         calibratingIndex = -1
         calibrating = false
         calibrationCameraId = cameraId
         zoomRatioUpper = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
                 ?: ZoomStops.MAIN_RATIO
-        if (!stops.hasChoice) return stops
 
         var result = stops
-        for (index in stops.ratios.indices) {
-            if (stops.physicalIds.getOrNull(index) == null) continue
-            val saved = calibrationPrefs.getFloat(calibrationKey(cameraId, stops, index), 0f)
-            val estimate = stops.ratios[index]
-            when {
-                saved > 0f && saved <= zoomRatioUpper -> {
-                    if (saved != estimate) Log.i("Camera2", "Lens $index remembered at ${saved}x (estimated ${estimate}x)")
-                    result = result.withRatio(index, saved)
+        if (stops.hasChoice) {
+            for (index in stops.ratios.indices) {
+                val physicalId = stops.physicalIds.getOrNull(index) ?: continue
+                val saved = calibrationPrefs.getFloat(calibrationKey(cameraId, stops, index), 0f)
+                val estimate = stops.ratios[index]
+                when {
+                    saved > 0f && saved <= zoomRatioUpper -> {
+                        if (saved != estimate) Log.i("Camera2", "Lens $index remembered at ${saved}x (estimated ${estimate}x)")
+                        result = result.withRatio(index, saved)
+                    }
+                    saved < 0f && -saved == estimate -> Unit // tried before, the estimate stays
+                    else -> calibrationQueue.add(index)
                 }
-                saved < 0f && -saved == estimate -> Unit // tried before, the estimate stays
-                else -> calibrationQueue.add(index)
+
+                // The ratio at which the camera moves back down from this lens is measured after its ratio is final.
+                if (index > 0) {
+                    val up = result.ratios[index]
+                    val savedDown = calibrationPrefs.getFloat(downKey(cameraId, physicalId), 0f)
+                    val upIsFinal = !calibrationQueue.contains(index)
+                    when {
+                        upIsFinal && savedDown > 0f && savedDown <= up + RATIO_EPSILON ->
+                            result = result.withDownRatio(index, savedDown)
+                        upIsFinal && savedDown < 0f && -savedDown == up -> Unit // tried before, no hysteresis assumed
+                        else -> hysteresisQueue.add(index)
+                    }
+                }
             }
         }
-        calibrating = calibrationQueue.isNotEmpty()
+        probePlan = planExtensionProbes(cameraId, result, extensions)
+        calibrating = calibrationQueue.isNotEmpty() || hysteresisQueue.isNotEmpty() || probePlan?.hasNext == true
         return result
     }
+
+    private fun downKey(cameraId: String, physicalId: String) = "$cameraId/$physicalId/down"
 
     private fun calibrationKey(cameraId: String, stops: ZoomStops, index: Int) =
             "$cameraId/${stops.physicalIds[index]}"
 
     /** Feeds one preview result to the lens calibration, if one is running. */
     private fun stepCalibration(result: CaptureResult) {
-        if (!calibrating) return
+        if (!calibrating || probing) return
+        val lowering = hysteresisProbe
+        if (lowering != null) {
+            stepHysteresis(lowering, result)
+            return
+        }
         val current = calibration
         if (current == null) {
             startNextCalibration()
@@ -814,7 +1016,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun startNextCalibration() {
         val index = calibrationQueue.removeFirstOrNull()
         if (index == null) {
-            finishCalibration("done")
+            startNextHysteresis()
             return
         }
         val physicalId = zoomStops.physicalIds.getOrNull(index)
@@ -835,21 +1037,94 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         resendZoom()
     }
 
+    /** Moves on to the next lens whose switch-down ratio is still to be measured, or finishes when there is none left. */
+    private fun startNextHysteresis() {
+        val index = hysteresisQueue.removeFirstOrNull()
+        if (index == null) {
+            finishCalibration("done")
+            return
+        }
+        val physicalId = zoomStops.physicalIds.getOrNull(index)
+        if (physicalId == null || index == 0) {
+            startNextHysteresis()
+            return
+        }
+        val start = zoomStops.ratios[index]
+        // Never below the lens under it, and never further than a real hysteresis can be (this bounds the time).
+        val floor = maxOf(zoomStops.ratios[index - 1] + ZoomStops.RATIO_STEP, start - LensHysteresisProbe.MAX_SPAN)
+        if (floor >= start) {
+            storeDown(index, start)
+            startNextHysteresis()
+            return
+        }
+        Log.i("Camera2", "Measuring where lens $index switches down from ${start}x (not below ${floor}x)")
+        hysteresisIndex = index
+        hysteresisProbe = LensHysteresisProbe(start, physicalId, floor)
+        resendZoom()
+    }
+
+    /** Feeds one preview result to the switch-down measurement. */
+    private fun stepHysteresis(probe: LensHysteresisProbe, result: CaptureResult) {
+        val active = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+        val applied = result.get(CaptureResult.CONTROL_ZOOM_RATIO)
+        val index = hysteresisIndex
+        when (val step = probe.onResult(active, applied)) {
+            is LensHysteresisProbe.Step.Wait -> Unit
+            is LensHysteresisProbe.Step.Lower -> resendZoom()
+            is LensHysteresisProbe.Step.Found -> {
+                val up = zoomStops.ratios.getOrElse(index) { step.ratio }
+                val limit = if (step.reachedFloor) " (at least, the search stopped there)" else ""
+                Log.i("Camera2", "Lens $index switches up at ${up}x and down at ${step.ratio}x$limit: " +
+                        "hysteresis ${"%.1f".format((up - step.ratio).coerceAtLeast(0f))}x")
+                storeDown(index, step.ratio)
+                zoomStops = zoomStops.withDownRatio(index, step.ratio)
+                hysteresisProbe = null
+                startNextHysteresis()
+            }
+            is LensHysteresisProbe.Step.GiveUp -> {
+                Log.w("Camera2", "Switch-down ratio of lens $index could not be measured")
+                storeDown(index, -probe.startRatio)
+                hysteresisProbe = null
+                startNextHysteresis()
+            }
+        }
+    }
+
+    private fun storeDown(index: Int, value: Float) {
+        val cameraId = calibrationCameraId ?: return
+        val physicalId = zoomStops.physicalIds.getOrNull(index) ?: return
+        calibrationPrefs.edit().putFloat(downKey(cameraId, physicalId), value).apply()
+    }
+
     private fun finishCalibration(reason: String) {
-        if (!calibrating) return
-        Log.i("Camera2", "Lens calibration $reason: ${zoomStops.ratios}")
+        if (!calibrating || probing) return
+        Log.i("Camera2", "Lens calibration $reason: ${zoomStops.ratios} (down ${zoomStops.downRatios})")
         cameraHandler.removeCallbacks(calibrationTimeout)
-        calibrating = false
         calibration = null
+        hysteresisProbe = null
         calibratingIndex = -1
+        hysteresisIndex = -1
         calibrationQueue.clear()
+        hysteresisQueue.clear()
+        // The ratio goes back to the stop the app asked for; the calibration candidate no longer applies.
         resendZoom()
         onZoomStopsChanged(zoomStops.ratios.toFloatArray())
-        if (requestedExtension != null && previewSurfaceTexture != null && cameraDevice != null) {
-            // The app stays blocked until the extension preview shows its first frame (or the timeout passes).
+        publishLensInfo()
+        if (startExtensionProbes()) return // the app stays blocked until the probing is over
+        completeCalibration(restartPreview = false)
+    }
+
+    /**
+     * The end of everything done behind the first-launch cover. [restartPreview] is set when the regular preview
+     * session was taken down (by the extension probing), so a new one has to be started.
+     */
+    private fun completeCalibration(restartPreview: Boolean) {
+        calibrating = false
+        if ((restartPreview || requestedExtension != null) && previewSurfaceTexture != null && cameraDevice != null) {
+            // The app stays blocked until the next preview shows its first frame (or the timeout passes).
             releaseAfterPreview = true
             cameraHandler.postDelayed(releaseTimeout, EXTENSION_SWAP_TIMEOUT_MILLIS)
-            restartPreviewForExtension()
+            restartPreview()
         } else {
             onCalibrationChanged(false)
         }
@@ -863,16 +1138,18 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         onCalibrationChanged(false)
     }
 
-    /** Builds the extension session that was requested while the lenses were being calibrated, if there is one. */
-    private fun restartPreviewForExtension() {
-        if (requestedExtension == null) return
+    /**
+     * Starts the preview again once the calibration is done: with the extension that was requested meanwhile, if there
+     * is one, and otherwise the regular session (after the extension probing took it down).
+     */
+    private fun restartPreview() {
         cameraHandler.post {
             val texture = previewSurfaceTexture
             if (texture != null && !calibrating && cameraDevice != null) {
                 try {
                     startPreview(texture)
                 } catch (e: Exception) {
-                    Log.e("Camera2", "Could not start the extension preview after the calibration", e)
+                    Log.e("Camera2", "Could not start the preview after the calibration", e)
                     releaseCalibrationCover()
                 }
             } else {
@@ -887,17 +1164,30 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (active != lastActivePhysicalId) {
             lastActivePhysicalId = active
             Log.i("Camera2", "Active lens $active at zoom ${zoomStops.nearest(zoomRatio)}x " +
-                    "(the stop expects ${zoomStops.physicalIdOf(zoomRatio)})")
+                    "(the stop expects ${zoomStops.physicalIdOf(zoomRatio)}) " +
+                    "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)}")
         }
     }
 
     @Synchronized
     override fun capturePhoto(callback: (jpeg: ByteArray) -> Unit) {
         this.photoCallback = callback
+        latency.onShutterPressed(SystemClock.uptimeMillis())
         cancelBurst()
+        if (jpegWarmup.isRunning) {
+            // A still queued behind the warm-up one would arrive behind its JPEG: start when the warm-up is done.
+            deferredShot = true
+            return
+        }
+        startShot()
+    }
+
+    /** Starts the shot the app asked for with [capturePhoto], once nothing is in its way. */
+    private fun startShot() {
+        deferredShot = false
         assistedShot = LowLightAssist.shouldAssist(
                 veryLowLight = lowLightDetector.isLowLight,
-                flashOn = flash == CameraFlash.ON,
+                flashOn = effectiveFlash() == CameraFlash.ON,
                 extensionActive = extensionSession != null,
                 rearCamera = cameraFacing == CameraFacing.BACK)
 
@@ -952,13 +1242,16 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val captureSession = captureSession
         if (previewRequestBuilder != null && captureSession != null) {
             // The torch is set BEFORE the trigger so the pre-capture meters under the light the still will have.
-            previewRequestBuilder.set(CaptureRequest.FLASH_MODE, when (this.flash) {
+            previewRequestBuilder.set(CaptureRequest.FLASH_MODE, when (effectiveFlash()) {
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_TORCH
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
             previewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
             waitingFrames = 0
             captureState = STATE_WAITING_PRECAPTURE
+            precaptureStartedAt = SystemClock.uptimeMillis()
+            precaptureSawSearching = false
+            latency.onPrecaptureTriggered(precaptureStartedAt)
             try {
                 captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
             } finally {
@@ -983,7 +1276,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             val captureBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             captureBuilder.addTarget(imageReader.surface)
             applyContinuousAf(captureBuilder)
-            captureBuilder.set(CaptureRequest.FLASH_MODE, when (flash) {
+            captureBuilder.set(CaptureRequest.FLASH_MODE, when (effectiveFlash()) {
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
@@ -997,15 +1290,17 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 return
             }
 
-            val delay = when (flash) {
+            val delay = when (effectiveFlash()) {
                 CameraFlash.ON -> 75L
                 else -> 0L
             }
 
             cameraHandler.postDelayed({
                 try {
+                    latency.onStillFired(SystemClock.uptimeMillis())
                     captureSession.capture(captureBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                            latency.onStillResult(SystemClock.uptimeMillis())
                             logStillResult(result)
                             unlockFocus()
                         }
@@ -1087,9 +1382,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         burst.requested++
         armBurstWatchdog(burst)
+        latency.onStillFired(SystemClock.uptimeMillis())
         try {
             burst.session.capture(burst.builder.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    latency.onStillResult(SystemClock.uptimeMillis())
                     logStillResult(result)
                     burst.completed++
                     advanceBurst(burst)
@@ -1109,6 +1406,16 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     /** Collects the JPEG of a burst frame. Outside a burst nothing is done: the preview callback collects it. */
     private fun onStillImageAvailable(reader: ImageReader) {
+        if (jpegWarmup.expectsImage) {
+            // The first JPEG after the warm-up still was requested is the warm-up's: it is dropped, never kept.
+            val image = reader.acquireNextImage()
+            if (image != null) {
+                image.close()
+                jpegWarmup.onImage(SystemClock.uptimeMillis())
+                afterWarmupStep()
+            }
+            return
+        }
         val burst = burst ?: return
         val image = reader.acquireNextImage() ?: return
         try {
@@ -1163,9 +1470,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         val best = pickBestJpeg(burst.jpegs)
         unlockFocus()
-        val callback = photoCallback
-        photoCallback = null
-        callback?.invoke(best)
+        deliverPhoto(best)
     }
 
     /** The JPEG to keep. The bytes are returned exactly as the camera produced them. */
@@ -1226,7 +1531,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             // ZSL answers a still with an older preview-pipeline frame: no full-quality noise reduction and an
             // exposure that was never metered for the photo. It also cannot carry a flash. Quality wins here, so it
             // stays off unless STILL_USE_ZSL is switched on.
-            builder.set(CaptureRequest.CONTROL_ENABLE_ZSL, STILL_USE_ZSL && flash != CameraFlash.ON)
+            builder.set(CaptureRequest.CONTROL_ENABLE_ZSL, STILL_USE_ZSL && effectiveFlash() != CameraFlash.ON)
         }
     }
 
@@ -1248,17 +1553,31 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * OIS only. Electronic (video) stabilisation is deliberately not a fallback: it crops the field of view of the
      * preview, and a still does not get the same crop, so the viewfinder framing would not match the photo.
      *
+     * It is asked for per lens. A logical camera describes the lens it opens on, so its own flag can say no for a lens
+     * that has OIS (or yes for one that has not). The lens in use is read from its own characteristics (see
+     * [LensProfile]); with [OIS_FROM_PHYSICAL_LENS] on, a lens with OIS gets it even where the logical camera does not
+     * list it, as long as the camera accepts the key at all. The request is made again whenever the lens changes, and
+     * cleared for a lens without OIS. `adb logcat -s Camera2` shows the `ois=` the camera actually applied.
+     *
      * [supportedKeys] is set for extension sessions, which reject keys outside the set they advertise.
      */
     private fun applyStabilization(builder: CaptureRequest.Builder,
                                    supportedKeys: Set<CaptureRequest.Key<*>>? = null) {
         val characteristics = cameraCharacteristics ?: return
-        if (characteristics.supportsOpticalStabilization()) {
-            if (supportedKeys == null || supportedKeys.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)) {
-                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
-            }
+        if (supportedKeys != null && !supportedKeys.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE)) return
+        if (wantsOpticalStabilization(characteristics)) {
+            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+        } else {
+            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, null)
         }
+    }
+
+    /** Whether the lens in use should be asked for optical stabilisation. */
+    private fun wantsOpticalStabilization(characteristics: CameraCharacteristics): Boolean {
+        val logical = characteristics.supportsOpticalStabilization()
+        if (!OIS_FROM_PHYSICAL_LENS) return logical
+        return LensInfoBuilder.stabilisationAt(currentLensProfile(), logical, characteristics.acceptsOpticalStabilizationKey())
     }
 
     /**
@@ -1321,7 +1640,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             val builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             builder.addTarget(reader.surface)
             builder.setIfSupported(keys, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-            builder.setIfSupported(keys, CaptureRequest.FLASH_MODE, when (flash) {
+            builder.setIfSupported(keys, CaptureRequest.FLASH_MODE, when (effectiveFlash()) {
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
                 else -> CaptureRequest.FLASH_MODE_OFF
             })
@@ -1341,9 +1660,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             val buffer = image.planes[0].buffer
             val bytes = ByteArray(buffer.remaining())
             buffer.get(bytes)
-            val callback = photoCallback
-            photoCallback = null
-            callback?.invoke(bytes)
+            deliverPhoto(bytes)
         } finally {
             image.close()
         }
@@ -1426,6 +1743,454 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         }
     }
 
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Per-lens facts
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /** The profile of the lens the requested stop is on, or of the camera itself when it has no physical lenses. */
+    private fun currentLensProfile(): LensProfile? {
+        val id = zoomStops.physicalIdOf(zoomRatio)
+        return if (id == null) ownLensProfile else lensProfiles[id]
+    }
+
+    /** Everything known per zoom stop, put together for the app. */
+    private fun buildLensInfo(characteristics: CameraCharacteristics): List<LensInfo> {
+        return LensInfoBuilder.build(
+                stops = zoomStops,
+                profiles = lensProfiles,
+                ownProfile = ownLensProfile,
+                logicalFlash = characteristics.hasFlashUnit(),
+                logicalStabilisation = characteristics.supportsOpticalStabilization(),
+                stabilisationFromLens = OIS_FROM_PHYSICAL_LENS && characteristics.acceptsOpticalStabilizationKey(),
+                photoSize = { lens -> photoSizeFor(lens) },
+                extensionStatus = { index -> probePlan?.statusOf(index) ?: emptyMap() })
+    }
+
+    /** The JPEG size taken on [lens]: the app's target, limited to what the lens's own binned readout holds. */
+    private fun photoSizeFor(lens: LensProfile?): CameraSize? {
+        val target = requestedPhotoSize ?: return null
+        val sizes = cameraAttributes?.photoSizes ?: return target
+        if (!PER_LENS_PHOTO_SIZE || lens == null) return target
+        return LensPhotoSize.pick(sizes.toList(), target, lens.binned)
+    }
+
+    /** Builds the per-lens information again (a calibration, a probe or a photo size changed it) and tells the app. */
+    private fun publishLensInfo() {
+        val characteristics = cameraCharacteristics ?: return
+        lensInfo = buildLensInfo(characteristics)
+        logLensInfo()
+        onLensInfoChanged(lensInfo)
+    }
+
+    private fun logLensInfo() {
+        for (lens in lensInfo) {
+            val closest = lens.closestFocusMetres?.let { "%.2f m".format(it) } ?: "fixed focus"
+            val photo = lens.photoSize?.let { "${it.width}x${it.height}" } ?: "-"
+            Log.i("Camera2", "Lens ${lens.physicalId ?: "main"} at ${lens.zoomRatio}x: focal ${lens.focalLengthMm} mm, " +
+                    "field ${lens.fieldOfView()}, ois ${lens.opticalStabilisation}, flash ${lens.flash}, closest focus $closest, " +
+                    "photo $photo, switches down at ${lens.switchDownRatio}x, extensions ${lens.extensions}")
+        }
+    }
+
+    /**
+     * The flash to use for a shot. The app's choice, except on a lens that cannot use the flash (see
+     * [LensInfoBuilder.flashPerLens]): there it is off, so a shot never asks for a flash the lens will not fire.
+     */
+    private fun effectiveFlash(): CameraFlash =
+            if (flash == CameraFlash.ON && !flashUsableAtLens()) CameraFlash.OFF else flash
+
+    private fun flashUsableAtLens(): Boolean {
+        val index = zoomStops.ratios.indexOf(zoomStops.nearest(zoomRatio))
+        return lensInfo.getOrNull(index)?.flash != false
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Closest focus
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Feeds one finished preview frame to the "too close" detector. The lens that is active (from the result, or the
+     * one the stop expects) is the one whose closest focus counts: autofocus that gives up while that lens is at the
+     * close end of its range means the subject is nearer than it can focus.
+     */
+    private fun trackCloseFocus(result: CaptureResult) {
+        if (calibrating) return // the lens is being moved about, and the frames say nothing about the scene
+        val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+        val unfocused = afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED ||
+                afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+        val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: zoomStops.physicalIdOf(zoomRatio)
+        val lens = if (activeId == null) ownLensProfile else lensProfiles[activeId]
+        val atClosest = ClosestFocus.atClosest(result.get(CaptureResult.LENS_FOCUS_DISTANCE), lens?.minFocusDiopters ?: 0f)
+        val tooClose = tooCloseDetector.onFrame(unfocused, atClosest) ?: return
+        val better = if (tooClose) betterStopFor(activeId) else null
+        Log.i("Camera2", "Subject too close: $tooClose on lens ${activeId ?: "main"}, closest focus " +
+                "${lens?.closestFocusMetres}, a closer lens is at ${better}x")
+        onSubjectTooClose(tooClose, better)
+    }
+
+    /** The zoom stop of a lens that focuses clearly closer than the one at [activeId], or null when there is none. */
+    private fun betterStopFor(activeId: String?): Float? {
+        val current = if (activeId == null) {
+            zoomStops.ratios.indexOf(zoomStops.nearest(zoomRatio))
+        } else {
+            zoomStops.physicalIds.indexOf(activeId)
+        }
+        if (current < 0) return null
+        val index = ClosestFocus.betterStop(lensInfo.map { it.closestFocusMetres }, current) ?: return null
+        return zoomStops.ratios.getOrNull(index)
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Latency and the JPEG warm-up
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private fun saveLatency() {
+        val id = openCameraId ?: return
+        latencyPrefs.edit().putString(id, latency.snapshot()).apply()
+    }
+
+    private fun logFirstFrame() {
+        val now = SystemClock.uptimeMillis()
+        val sinceOpen = latency.onFirstFrame(now)
+        Log.i("Camera2", "Latency: the preview session showed its first frame after ${now - previewRequestedAt} ms" +
+                (if (sinceOpen != null) ", the camera ${sinceOpen} ms after it was opened" else ""))
+    }
+
+    /** Hands the JPEG to the app, and reports how long the shot took from the press. */
+    private fun deliverPhoto(jpeg: ByteArray) {
+        val callback = photoCallback
+        photoCallback = null
+        val lag = latency.onJpegDelivered(SystemClock.uptimeMillis())
+        if (lag != null) {
+            val warmup = if (jpegWarmup.hasRun) "warm-up ran" else "no warm-up"
+            Log.i("Camera2", "Latency: $lag, $warmup, frame interval ${"%.1f".format(latency.frameIntervalMillis)} ms")
+            saveLatency()
+        }
+        callback?.invoke(jpeg)
+    }
+
+    /**
+     * Takes the warm-up still once per session, when the preview has run for a few frames and nothing else is going
+     * on. Not in the dark (a long exposure would stall the viewfinder), not with an extension (its own pipeline and
+     * reader), not while the lenses are calibrated or the extensions probed.
+     */
+    private fun maybeWarmUp() {
+        if (!JPEG_WARMUP || jpegWarmup.hasRun) return
+        if (framesSinceSession < WARMUP_AFTER_FRAMES) {
+            framesSinceSession++
+            return
+        }
+        if (calibrating || probing || extensionSession != null || captureState != STATE_PREVIEW) return
+        if (photoCallback != null || burst != null || lowLightDetector.isLowLight) return
+        startWarmup()
+    }
+
+    private fun startWarmup() {
+        val session = captureSession ?: return
+        val cameraDevice = cameraDevice ?: return
+        val reader = imageReader ?: return
+        try {
+            val builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            builder.addTarget(reader.surface)
+            applyContinuousAf(builder)
+            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            applyStillQuality(builder)
+            applyExposureCompensation(builder)
+            applyZoom(builder)
+            jpegWarmup.begin(SystemClock.uptimeMillis())
+            warmupAnnounce = true
+            cameraHandler.postDelayed(warmupWatchdog, WARMUP_TIMEOUT_MILLIS)
+            session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    jpegWarmup.onResult(true, SystemClock.uptimeMillis())
+                    afterWarmupStep()
+                }
+
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    jpegWarmup.onResult(false, SystemClock.uptimeMillis())
+                    afterWarmupStep()
+                }
+            }, cameraHandler)
+        } catch (e: Exception) {
+            Log.w("Camera2", "The JPEG warm-up still could not be taken", e)
+            jpegWarmup.abandon(SystemClock.uptimeMillis())
+            afterWarmupStep()
+        }
+    }
+
+    /** Runs after every step of the warm-up: when it is over, a shot that waited for it starts. */
+    private fun afterWarmupStep() {
+        if (jpegWarmup.isRunning || !warmupAnnounce) return
+        warmupAnnounce = false
+        cameraHandler.removeCallbacks(warmupWatchdog)
+        Log.i("Camera2", "Latency: the JPEG warm-up took ${jpegWarmup.durationMillis} ms")
+        if (deferredShot) startShot()
+    }
+
+    private fun onWarmupTimeout() {
+        if (!jpegWarmup.isRunning) return
+        Log.w("Camera2", "The JPEG warm-up did not finish in $WARMUP_TIMEOUT_MILLIS ms")
+        jpegWarmup.abandon(SystemClock.uptimeMillis())
+        afterWarmupStep()
+    }
+
+    /** A new session or reader: the old warm-up does not count, and a new one may run. */
+    private fun resetWarmup() {
+        cameraHandler.removeCallbacks(warmupWatchdog)
+        jpegWarmup.reset()
+        framesSinceSession = 0
+        warmupAnnounce = false
+        deferredShot = false
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Extension probing
+    // ---------------------------------------------------------------------------------------------------------------
+
+    private fun probeKey(cameraId: String, physicalId: String?, extension: CameraExtension) =
+            "ext/$cameraId/${physicalId ?: "-"}/${extension.name}"
+
+    /**
+     * The combinations of extension and lens that still have to be tried on this camera. What a previous launch
+     * found is not tried again, and is dropped when the device build changed (an update can change what an extension
+     * does). Null when the camera has no extensions, which costs nothing.
+     */
+    private fun planExtensionProbes(cameraId: String, stops: ZoomStops, extensions: Array<CameraExtension>): ExtensionProbePlan? {
+        if (!EXTENSION_PROBING || extensions.isEmpty()) return null
+        if (probePrefs.getString(PROBE_BUILD_KEY, null) != Build.FINGERPRINT) {
+            probePrefs.edit().clear().putString(PROBE_BUILD_KEY, Build.FINGERPRINT).apply()
+        }
+        return ExtensionProbePlan(stops.ratios, extensions.toList()) { index, extension ->
+            when (probePrefs.getInt(probeKey(cameraId, stops.physicalIds.getOrNull(index), extension), PROBE_UNKNOWN)) {
+                1 -> true
+                0 -> false
+                else -> null
+            }
+        }
+    }
+
+    /**
+     * Starts trying the extensions on the lenses, one combination at a time, each for real: an extension session is
+     * configured on the logical camera with the zoom ratio of the lens, and it works when it delivers a frame. The
+     * regular preview session is taken down first (an extension session replaces it), so this runs behind the
+     * first-launch cover, and the regular preview is started again afterwards (see [completeCalibration]).
+     *
+     * Returns false, having done nothing, when there is nothing to try or the camera is not ready.
+     */
+    private fun startExtensionProbes(): Boolean {
+        val plan = probePlan ?: return false
+        if (!plan.hasNext) return false
+        if (cameraDevice == null || previewSurfaceTexture == null || extensionCharacteristics == null) return false
+
+        probing = true
+        Log.i("Camera2", "Trying ${plan.remaining} extension and lens combinations")
+        cameraHandler.postDelayed(probeBudgetTimeout, EXTENSION_PROBE_BUDGET_MILLIS)
+        sessionGeneration++
+        previewStarted = false
+        val session = captureSession
+        captureSession = null
+        if (session != null) {
+            try {
+                session.stopRepeating()
+                session.abortCaptures()
+                session.close()
+            } catch (e: Exception) {
+            }
+        }
+        cameraHandler.postDelayed({ probeNext() }, PROBE_START_DELAY_MILLIS)
+        return true
+    }
+
+    private fun probeNext() {
+        if (!probing) return
+        val combo = probePlan?.next()
+        if (combo == null) {
+            endProbing()
+            return
+        }
+        probeCombo = combo
+        probeAttempt = 0
+        runProbe(combo)
+    }
+
+    private fun runProbe(combo: ExtensionProbePlan.Combo) {
+        if (!probing) return
+        val cameraDevice = cameraDevice
+        val texture = previewSurfaceTexture
+        val characteristics = extensionCharacteristics
+        val previewTarget = requestedPreviewSize
+        val photoTarget = requestedPhotoSize
+        if (cameraDevice == null || texture == null || characteristics == null || previewTarget == null || photoTarget == null) {
+            stopProbing("the camera is not ready")
+            return
+        }
+
+        val platformId = combo.extension.toPlatformId()
+        // The same plan the real session would be built from: if it has none, the app would fall back to the regular one.
+        val plan = planExtensionSession(characteristics, platformId, previewTarget, photoTarget)
+        if (plan == null) {
+            finishProbe(combo, false, "no preview size with the viewfinder's aspect ratio", retry = false)
+            return
+        }
+        val ratio = zoomStops.ratios[combo.stopIndex]
+        val takesZoom = plan.requestKeys.contains(CaptureRequest.CONTROL_ZOOM_RATIO)
+        if (zoomStops.hasChoice && ratio != ZoomStops.MAIN_RATIO && !takesZoom) {
+            finishProbe(combo, false, "it does not take a zoom ratio, so it stays on the main lens", retry = false)
+            return
+        }
+
+        val generation = ++probeGeneration
+        val surface = Surface(texture)
+        val reader = ImageReader.newInstance(plan.photoSize.width, plan.photoSize.height, ImageFormat.JPEG, 2)
+        probeSurface = surface
+        probeReader = reader
+        texture.setDefaultBufferSize(plan.previewSize.width, plan.previewSize.height)
+
+        val stateCallback = object : CameraExtensionSession.StateCallback() {
+            override fun onConfigured(session: CameraExtensionSession) {
+                if (generation != probeGeneration) {
+                    closeQuietly(session)
+                    return
+                }
+                probeSession = session
+                try {
+                    val builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                    builder.addTarget(surface)
+                    builder.setIfSupported(plan.requestKeys, CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    if (zoomStops.hasChoice && takesZoom) builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio)
+                    session.setRepeatingRequest(builder.build(), cameraExecutor, object : CameraExtensionSession.ExtensionCaptureCallback() {
+                        override fun onCaptureResultAvailable(session: CameraExtensionSession, request: CaptureRequest, result: TotalCaptureResult) {
+                            if (generation == probeGeneration) finishProbe(combo, true, "it delivers frames")
+                        }
+                    })
+                } catch (e: Exception) {
+                    finishProbe(combo, false, "its request was refused (${e.message})")
+                }
+            }
+
+            override fun onConfigureFailed(session: CameraExtensionSession) {
+                if (generation == probeGeneration) finishProbe(combo, false, "the session could not be configured")
+            }
+
+            override fun onClosed(session: CameraExtensionSession) {
+                if (session === closingProbeSession) runProbeNextStep()
+            }
+        }
+
+        cameraHandler.postDelayed(probeTimeout, EXTENSION_PROBE_TIMEOUT_MILLIS)
+        try {
+            cameraDevice.createExtensionSession(ExtensionSessionConfiguration(
+                    platformId,
+                    listOf(OutputConfiguration(surface), OutputConfiguration(reader.surface)),
+                    cameraExecutor,
+                    stateCallback))
+        } catch (e: Exception) {
+            finishProbe(combo, false, "the session was refused (${e.message})")
+        }
+    }
+
+    private fun onProbeTimeout() {
+        val combo = probeCombo ?: return
+        finishProbe(combo, false, "no frame within $EXTENSION_PROBE_TIMEOUT_MILLIS ms")
+    }
+
+    /**
+     * One try of [combo] is over. A failure that could be a hiccup is tried once more before it counts; one that is
+     * certain (no size, no zoom ratio) is not. The outcome is remembered, and the next combination starts once the
+     * probe session has closed.
+     */
+    private fun finishProbe(combo: ExtensionProbePlan.Combo, works: Boolean, reason: String, retry: Boolean = true) {
+        if (!probing) return
+        cameraHandler.removeCallbacks(probeTimeout)
+        probeGeneration++ // whatever still arrives from this try is ignored
+        if (!works && retry && probeAttempt < PROBE_ATTEMPTS - 1) {
+            probeAttempt++
+            Log.i("Camera2", "Extension ${combo.extension} at ${zoomStops.ratios[combo.stopIndex]}x did not start ($reason), trying again")
+            closeProbeThen { runProbe(combo) }
+            return
+        }
+        probePlan?.record(combo, works)
+        val cameraId = openCameraId
+        if (cameraId != null) {
+            probePrefs.edit()
+                    .putInt(probeKey(cameraId, zoomStops.physicalIds.getOrNull(combo.stopIndex), combo.extension), if (works) 1 else 0)
+                    .apply()
+        }
+        Log.i("Camera2", "Extension ${combo.extension} at ${zoomStops.ratios[combo.stopIndex]}x: " +
+                if (works) "works" else "would fall back to the regular session, because $reason")
+        closeProbeThen { probeNext() }
+    }
+
+    /** Closes the probe session and the outputs it used, then runs [step]. Waits for the close, but not for ever. */
+    private fun closeProbeThen(step: () -> Unit) {
+        probeNextStep = step
+        val session = probeSession
+        probeSession = null
+        if (session == null) {
+            runProbeNextStep()
+            return
+        }
+        closingProbeSession = session
+        cameraHandler.postDelayed(probeCloseTimeout, PROBE_CLOSE_TIMEOUT_MILLIS)
+        closeQuietly(session)
+    }
+
+    private fun runProbeNextStep() {
+        cameraHandler.removeCallbacks(probeCloseTimeout)
+        closingProbeSession = null
+        releaseProbeOutputs()
+        val step = probeNextStep
+        probeNextStep = null
+        step?.invoke()
+    }
+
+    private fun releaseProbeOutputs() {
+        try {
+            probeReader?.close()
+            probeSurface?.release()
+        } catch (e: Exception) {
+        }
+        probeReader = null
+        probeSurface = null
+    }
+
+    /** Ends the probing early (out of time, camera gone). What is recorded stays; the rest is tried on a later launch. */
+    private fun stopProbing(reason: String) {
+        if (!probing) return
+        Log.i("Camera2", "Extension probing stopped, $reason (${probePlan?.remaining ?: 0} combinations not tried)")
+        cameraHandler.removeCallbacks(probeTimeout)
+        probeGeneration++
+        probePlan?.stop()
+        closeProbeThen { endProbing() }
+    }
+
+    private fun endProbing() {
+        cameraHandler.removeCallbacks(probeBudgetTimeout)
+        cameraHandler.removeCallbacks(probeTimeout)
+        probing = false
+        probeCombo = null
+        Log.i("Camera2", "Extension probing is over")
+        publishLensInfo()
+        completeCalibration(restartPreview = true)
+    }
+
+    /** Drops a probe in progress (the preview was stopped, the camera released). The combinations not tried stay planned. */
+    private fun cancelProbing() {
+        cameraHandler.removeCallbacks(probeTimeout)
+        cameraHandler.removeCallbacks(probeCloseTimeout)
+        cameraHandler.removeCallbacks(probeBudgetTimeout)
+        probeGeneration++
+        probeNextStep = null
+        closingProbeSession = null
+        probeSession?.let { closeQuietly(it) }
+        probeSession = null
+        releaseProbeOutputs()
+        probing = false
+        probeCombo = null
+    }
+
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
 
         private fun process(result: CaptureResult) {
@@ -1435,14 +2200,23 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             stepCalibration(result)
             when (captureState) {
                 STATE_PREVIEW -> {
+                    if (pendingPhotoResize && !captureBusy()) {
+                        pendingPhotoResize = false
+                        cameraHandler.post { resizePhotoForLens() }
+                    }
                     val image = imageReader?.acquireLatestImage()
                     if (image != null) {
-                        val buffer = image.planes[0].buffer
-                        val bytes = ByteArray(buffer.remaining())
-                        buffer.get(bytes)
-                        photoCallback?.invoke(bytes)
-                        photoCallback = null
-                        image.close()
+                        if (jpegWarmup.onImage(SystemClock.uptimeMillis())) {
+                            // The warm-up still's JPEG: dropped, never handed to the app.
+                            image.close()
+                            afterWarmupStep()
+                        } else {
+                            val buffer = image.planes[0].buffer
+                            val bytes = ByteArray(buffer.remaining())
+                            buffer.get(bytes)
+                            image.close()
+                            deliverPhoto(bytes)
+                        }
                     }
                 }
                 STATE_WAITING_LOCK -> {
@@ -1460,12 +2234,24 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 }
                 STATE_WAITING_PRECAPTURE -> {
                     val aeState = result.get(CaptureResult.CONTROL_AE_STATE)
+                    val now = SystemClock.uptimeMillis()
+                    if (aeState == CaptureResult.CONTROL_AE_STATE_SEARCHING) precaptureSawSearching = true
                     if (aeState == null ||
                             aeState == CaptureResult.CONTROL_AE_STATE_PRECAPTURE ||
                             aeState == CaptureRequest.CONTROL_AE_STATE_FLASH_REQUIRED) {
+                        if (aeState != null) {
+                            latency.onPrecaptureAck(now)?.let { Log.i("Camera2", "Latency: pre-capture answered after $it ms") }
+                            saveLatency()
+                        }
                         captureState = STATE_WAITING_NON_PRECAPTURE
-                    } else if (++waitingFrames >= PRECAPTURE_TIMEOUT_FRAMES) {
-                        // The camera never reported the pre-capture state: shoot rather than wait for ever.
+                    } else if (now - precaptureStartedAt >= latency.precaptureTimeoutMillis()) {
+                        // The camera never reported the pre-capture state: shoot rather than wait for ever. The time
+                        // is learned from how this camera answered before (see LatencyTracker).
+                        val settled = !precaptureSawSearching
+                        Log.i("Camera2", "Latency: no pre-capture state after ${now - precaptureStartedAt} ms " +
+                                "(limit ${latency.precaptureTimeoutMillis()} ms, exposure ${if (settled) "settled" else "still searching"})")
+                        latency.onPrecaptureTimeout(settled)
+                        saveLatency()
                         waitingFrames = 0
                         takeStill()
                     }
@@ -1485,9 +2271,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 onPreviewStarted()
                 releaseCalibrationCover()
                 previewStarted = true
+                logFirstFrame()
             }
 
+            result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { latency.onFrame(it) }
+            trackCloseFocus(result)
             process(result)
+            maybeWarmUp()
         }
 
         override fun onCaptureProgressed(session: CameraCaptureSession, request: CaptureRequest, partialResult: CaptureResult) {
@@ -1504,12 +2294,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 previewStarted = true
                 onPreviewStarted()
                 releaseCalibrationCover()
+                logFirstFrame()
             }
         }
 
         override fun onCaptureResultAvailable(session: CameraExtensionSession, request: CaptureRequest, result: TotalCaptureResult) {
             reportFocus(result)
             trackLowLight(result)
+            trackCloseFocus(result)
         }
 
     }
@@ -1551,8 +2343,54 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         /** Frames (progress + completed results both count) a normal shot waits for the AF lock before shooting anyway. */
         private const val AF_WAIT_FRAMES = 5
 
-        /** Frames (progress + completed results both count) to wait for the AE pre-capture before shooting anyway. */
-        private const val PRECAPTURE_TIMEOUT_FRAMES = 40
+        /** Where what the camera's latency taught (see LatencyTracker) is remembered, per camera. */
+        private const val LATENCY_PREFS = "nuadyr_latency"
+
+        /** Where the outcome of every extension on every lens is remembered, per device build. */
+        private const val EXTENSION_PROBE_PREFS = "nuadyr_extension_probe"
+        private const val PROBE_BUILD_KEY = "build"
+        private const val PROBE_UNKNOWN = -1
+
+        private const val RATIO_EPSILON = 0.001f
+
+        /**
+         * Take each lens's JPEG size from its own binned readout instead of from the main lens's (see
+         * [LensPhotoSize]). Off keeps the one size for every lens.
+         */
+        private const val PER_LENS_PHOTO_SIZE = true
+
+        /**
+         * Ask for optical stabilisation on a lens that has it even where the logical camera does not list it (see
+         * [applyStabilization]). Off asks only where the logical camera lists it.
+         */
+        private const val OIS_FROM_PHYSICAL_LENS = true
+
+        /** Start every extension on every lens once, behind the first-launch cover (see [startExtensionProbes]). */
+        private const val EXTENSION_PROBING = true
+
+        /** Take one throwaway still when the preview is idle, so the first real shot does not pay for the cold JPEG pipeline. */
+        private const val JPEG_WARMUP = true
+
+        /** Preview frames after a session starts before the warm-up still is taken. */
+        private const val WARMUP_AFTER_FRAMES = 15
+
+        /** The longest a warm-up is waited for; a shot pressed meanwhile goes ahead after it. */
+        private const val WARMUP_TIMEOUT_MILLIS = 4_000L
+
+        /** The longest the extension probing may take in all; combinations not reached stay unknown and are tried next launch. */
+        private const val EXTENSION_PROBE_BUDGET_MILLIS = 12_000L
+
+        /** The longest one extension may take to deliver a frame on one lens. */
+        private const val EXTENSION_PROBE_TIMEOUT_MILLIS = 3_000L
+
+        /** The longest a probe session is waited for to close before the next one starts. */
+        private const val PROBE_CLOSE_TIMEOUT_MILLIS = 1_500L
+
+        /** Pause between taking the regular session down and the first probe. */
+        private const val PROBE_START_DELAY_MILLIS = 150L
+
+        /** A combination that fails is tried this many times before it is recorded as not working. */
+        private const val PROBE_ATTEMPTS = 2
 
         /** Last step of [retryRegularPreview]: 1 is a smaller preview, 2 adds a smaller JPEG. */
         private const val LAST_SESSION_ATTEMPT = 2
@@ -1565,7 +2403,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                              cameraFacing: CameraFacing,
                              cameraExtensions: Array<CameraExtension>,
                              binnedStream: BinnedStream,
-                             zoomStops: ZoomStops) : CameraAttributes {
+                             zoomStops: ZoomStops,
+                             lensInfo: List<LensInfo>) : CameraAttributes {
 
         override val facing: CameraFacing = cameraFacing
 
@@ -1585,6 +2424,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override val exposureCompensationStep: Float = cameraCharacteristics.getExposureCompensationStep()
 
         override val zoomStops: FloatArray = zoomStops.ratios.toFloatArray()
+
+        override val lenses: List<LensInfo> = lensInfo
 
     }
 

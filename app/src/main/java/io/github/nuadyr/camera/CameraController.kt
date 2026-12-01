@@ -12,6 +12,7 @@ import com.camerakit.CameraKit
 import com.camerakit.CameraKitView
 import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFlash
+import com.camerakit.type.LensInfo
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -125,6 +126,42 @@ class CameraController(context: Context) {
     var zoomStop by mutableFloatStateOf(MAIN_ZOOM)
         private set
 
+    /**
+     * What the camera knows about the lens behind each of [zoomStops], in the same order (its own flash, closest focus,
+     * field of view, which extensions run on it, ...). Empty until the camera reports it. Some of it only becomes final
+     * once the first-launch calibration is over, so it is read again when the camera says it changed.
+     */
+    var lensInfo by mutableStateOf<List<LensInfo>>(emptyList())
+        private set
+
+    /** The lens behind the current [zoomStop], or null while the camera has not reported its lenses. */
+    val currentLens: LensInfo? get() = lensInfo.getOrNull(zoomStops.indexOf(zoomStop))
+
+    /**
+     * Whether the flash works on the lens in use. A rear camera can have a lens that does not fire the flash while the
+     * others do; the button is disabled there, and the camera takes the photo without it whatever [flashOn] says. The
+     * choice is kept, so it applies again on the next lens that has the flash.
+     */
+    val flashUsable: Boolean get() = currentLens?.flash != false
+
+    /**
+     * True while the subject is nearer than the lens in use can focus. [closerLensStop] is then the stop of a lens
+     * that focuses closer (often the ultrawide), or null when none does.
+     */
+    var subjectTooClose by mutableStateOf(false)
+        private set
+
+    var closerLensStop by mutableStateOf<Float?>(null)
+        private set
+
+    /**
+     * The extensions that really run on the lens in use. [extensions] lists what the camera supports; an extension that
+     * was tried on this lens and fell back to the regular session is left out here, so a chip row built on this never
+     * offers a choice that would do nothing.
+     */
+    val extensionChoices: List<CameraExtension>
+        get() = currentLens?.let { lens -> extensions.filter { lens.supportsExtension(it) } } ?: extensions
+
     /** False for cameras with one lens, so the stop selector is hidden and pinching does nothing. */
     val zoomAvailable: Boolean get() = zoomStops.size > 1
 
@@ -135,12 +172,20 @@ class CameraController(context: Context) {
         setCameraListener(object : CameraKitView.CameraListener {
             override fun onOpened() = refreshCameraSupport()
             override fun onZoomStopsChanged() = refreshZoomStops()
+            override fun onLensInfoChanged() = refreshLensInfo()
+            override fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?) {
+                subjectTooClose = tooClose
+                closerLensStop = if (tooClose) betterZoomStop else null
+            }
             override fun onCalibrationChanged(active: Boolean) {
                 calibrating = active
             }
             override fun onClosed() {
                 flashAvailable = false
                 extensions = emptyList()
+                lensInfo = emptyList()
+                subjectTooClose = false
+                closerLensStop = null
                 focused = false
                 previewLoading = true
                 previewFailed = false
@@ -202,6 +247,17 @@ class CameraController(context: Context) {
         if (stop == zoomStop) return
         zoomStop = stop
         view.setZoomStop(stop)
+        // The hint belongs to the lens it was measured on; the camera reports again if it still applies.
+        subjectTooClose = false
+        closerLensStop = null
+        dropExtensionThatFallsBack()
+    }
+
+    /** An extension that does not run on the lens in use would silently use the regular session: show that instead. */
+    private fun dropExtensionThatFallsBack() {
+        val extension = selectedExtension ?: return
+        val lens = currentLens ?: return
+        if (!lens.supportsExtension(extension)) selectExtension(null)
     }
 
     /** Moves one stop longer (+1) or wider (-1). Returns false at the end of the range, where nothing moved. */
@@ -221,6 +277,9 @@ class CameraController(context: Context) {
         // The other camera has its own lenses; start it on the main one.
         zoomStop = MAIN_ZOOM
         zoomStops = listOf(MAIN_ZOOM)
+        lensInfo = emptyList()
+        subjectTooClose = false
+        closerLensStop = null
         view.setZoomStop(MAIN_ZOOM)
         // The other camera may have no flash; flash support is re-read once it has opened.
         applyFlash(false)
@@ -255,6 +314,13 @@ class CameraController(context: Context) {
         view.setExposureCompensation(evIndex)
         refreshZoomStops()
         extensions = view.supportedExtensions.toList()
+        refreshLensInfo()
+    }
+
+    /** Re-reads what the camera knows per lens, and drops an extension the lens in use would not really run. */
+    private fun refreshLensInfo() {
+        lensInfo = view.lensInfo
+        dropExtensionThatFallsBack()
     }
 
     /** Re-reads the lens stops; also runs when the telephoto stop is corrected (3.4x becomes 3.5x) after opening. */
@@ -262,6 +328,7 @@ class CameraController(context: Context) {
         zoomStops = view.zoomStops.toList().ifEmpty { listOf(MAIN_ZOOM) }
         zoomStop = zoomStops.minBy { abs(it - zoomStop) }
         view.setZoomStop(zoomStop)
+        lensInfo = view.lensInfo
     }
 
     private fun refreshFlashSupport() {

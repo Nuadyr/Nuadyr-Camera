@@ -286,6 +286,22 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
             )
         }
 
+        // The lens in use cannot focus this close. The text names a lens that can, when there is one.
+        if (notice == null && controller.subjectTooClose) {
+            val closer = controller.closerLensStop
+            NoticeBanner(
+                text = if (closer != null) {
+                    stringResource(R.string.too_close_try_lens, zoomLabel(closer))
+                } else {
+                    stringResource(R.string.too_close)
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 24.dp, start = 16.dp, end = 16.dp),
+            )
+        }
+
         Column(modifier = Modifier.align(Alignment.BottomCenter)) {
             if (controller.zoomAvailable) {
                 ZoomStopBar(
@@ -360,6 +376,7 @@ private fun ControlBar(
     val flashLabel = when {
         controller.isFront && controller.screenFlashOn -> R.string.screen_flash_on
         controller.isFront -> R.string.screen_flash_off
+        !controller.flashUsable -> R.string.flash_unavailable
         controller.flashOn -> R.string.flash_on
         else -> R.string.flash_off
     }
@@ -387,8 +404,14 @@ private fun ControlBar(
             AnimatedVisibility(visible = controller.flashControlVisible) {
                 ControlButton(
                     label = stringResource(flashLabel),
-                    description = if (controller.isFront) stringResource(R.string.screen_flash_description) else null,
+                    description = when {
+                        controller.isFront -> stringResource(R.string.screen_flash_description)
+                        !controller.flashUsable -> stringResource(R.string.flash_unavailable_description)
+                        else -> null
+                    },
                     onClick = controller::toggleFlash,
+                    // A rear lens that does not fire the flash: the choice is kept for the next lens that does.
+                    enabled = controller.isFront || controller.flashUsable,
                 )
             }
         }

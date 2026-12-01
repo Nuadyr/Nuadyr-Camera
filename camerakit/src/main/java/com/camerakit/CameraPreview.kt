@@ -21,6 +21,7 @@ import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
+import com.camerakit.type.LensInfo
 import jpegkit.Jpeg
 import kotlinx.coroutines.*
 import kotlin.coroutines.Continuation
@@ -86,6 +87,11 @@ class CameraPreview : FrameLayout, CameraEvents {
     // opens again.
     @Volatile
     private var zoomStopsOverride: FloatArray? = null
+
+    // What is known per lens as it changes after the camera opened (calibration, extension probing, photo size);
+    // replaces the list in [attributes] until the camera opens again.
+    @Volatile
+    private var lensInfoOverride: List<LensInfo>? = null
 
     // The surface texture the current preview session was started on; null while no preview is started. A new GL
     // surface brings a new texture, which is why identity (not just the preview state) decides whether to restart.
@@ -242,6 +248,9 @@ class CameraPreview : FrameLayout, CameraEvents {
     /** Lens stops of the open camera, ascending; just 1x before it opens or when it has one lens. */
     fun getZoomStops(): FloatArray = zoomStopsOverride ?: attributes?.zoomStops ?: floatArrayOf(1f)
 
+    /** What the open camera knows about the lens behind each zoom stop, in the order of [getZoomStops]; empty when unknown. */
+    fun getLensInfo(): List<LensInfo> = lensInfoOverride ?: attributes?.lenses ?: emptyList()
+
     fun getExtension(): CameraExtension? {
         return selectedExtension
     }
@@ -270,6 +279,7 @@ class CameraPreview : FrameLayout, CameraEvents {
         cameraState = CameraState.CAMERA_OPENED
         attributes = cameraAttributes
         zoomStopsOverride = null
+        lensInfoOverride = null
         cameraOpenContinuation?.resume(Unit)
         cameraOpenContinuation = null
     }
@@ -281,6 +291,15 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     override fun onCalibrationChanged(active: Boolean) {
         listener?.onCalibrationChanged(active)
+    }
+
+    override fun onLensInfoChanged(lenses: List<LensInfo>) {
+        lensInfoOverride = lenses
+        listener?.onLensInfoChanged()
+    }
+
+    override fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?) {
+        listener?.onSubjectTooClose(tooClose, betterZoomStop)
     }
 
     override fun onCameraClosed() {
@@ -444,6 +463,12 @@ class CameraPreview : FrameLayout, CameraEvents {
 
         /** The lens stops are being calibrated (true) or are final (false). */
         fun onCalibrationChanged(active: Boolean)
+
+        /** What is known per lens changed; read it again with [getLensInfo]. */
+        fun onLensInfoChanged()
+
+        /** The subject is nearer than the lens in use can focus; [betterZoomStop] is a stop that focuses closer, or null. */
+        fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?)
 
         /** The camera failed to open, or its preview failed to start; [message] says which. */
         fun onError(message: String)

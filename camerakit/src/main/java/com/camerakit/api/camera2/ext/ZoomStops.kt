@@ -20,10 +20,22 @@ import kotlin.math.roundToInt
  * that bound is the ultrawide by definition. The telephoto estimate can sit a step below the real switch, so
  * [LensCalibration] finds the real one at run time.
  *
+ * A lens switch can have hysteresis: the camera moves up to a lens at one ratio but only moves back down at a lower
+ * one (for example up at 3.5x, down at 3.3x), so the lens at a ratio between the two depends on the direction the
+ * zoom came from. Only stops are requested, so this never shows today; [downRatios] and [activeIndexAt] are for a
+ * zoom that rests between lenses.
+ *
  * @param ratios ascending, distinct, first one is the widest lens
  * @param physicalIds the physical camera behind each ratio, same order; null entries when unknown
+ * @param downRatios per stop, the ratio at which the camera moves from it back to the next wider lens. Never above
+ *     the stop's own ratio; equal to it when the lens switch has no hysteresis or it was not measured. The first entry
+ *     has no lens below it and equals its ratio.
  */
-class ZoomStops(val ratios: List<Float>, val physicalIds: List<String?> = ratios.map { null }) {
+class ZoomStops(
+        val ratios: List<Float>,
+        val physicalIds: List<String?> = ratios.map { null },
+        val downRatios: List<Float> = ratios
+) {
 
     /** True when there is more than one lens to move between. */
     val hasChoice: Boolean
@@ -39,10 +51,45 @@ class ZoomStops(val ratios: List<Float>, val physicalIds: List<String?> = ratios
     val teleIndex: Int
         get() = if (ratios.size > 1 && ratios.last() > MAIN_RATIO) ratios.lastIndex else -1
 
-    /** The same stops with the one at [index] moved to [ratio]; used once the real switch ratio of a lens is known. */
+    /**
+     * The same stops with the one at [index] moved to [ratio]; used once the real switch ratio of a lens is known.
+     * A switch-down ratio that was equal to the old ratio (no hysteresis known) follows the move; a measured one stays.
+     */
     fun withRatio(index: Int, ratio: Float): ZoomStops {
         if (index !in ratios.indices) return this
-        return ZoomStops(ratios.toMutableList().also { it[index] = ratio }, physicalIds)
+        val newDown = downRatios.toMutableList()
+        val old = downRatios.getOrElse(index) { ratios[index] }
+        newDown[index] = if (old >= ratios[index]) ratio else minOf(old, ratio)
+        return ZoomStops(ratios.toMutableList().also { it[index] = ratio }, physicalIds, newDown)
+    }
+
+    /**
+     * The same stops with the ratio at which the camera moves down from the lens at [index] set to [downRatio]. It is
+     * kept between the ratio of the lens below and the stop's own ratio. The widest lens has nothing below it.
+     */
+    fun withDownRatio(index: Int, downRatio: Float): ZoomStops {
+        if (index !in ratios.indices || index == 0) return this
+        val bounded = downRatio.coerceIn(ratios[index - 1], ratios[index])
+        return ZoomStops(ratios, physicalIds, downRatios.toMutableList().also { it[index] = bounded })
+    }
+
+    /** How far below the stop at [index] the camera keeps its lens when zooming out; 0 when it switches at the same ratio. */
+    fun hysteresis(index: Int): Float {
+        if (index !in ratios.indices) return 0f
+        return (ratios[index] - downRatios.getOrElse(index) { ratios[index] }).coerceAtLeast(0f)
+    }
+
+    /**
+     * The index of the lens the camera is on at a continuous zoom [ratio], given the lens it was on before
+     * ([previousIndex]). Going up, a lens takes over at its own ratio; going down, it is kept until the ratio falls
+     * below its switch-down ratio. Between the two the previous lens stays, which is the hysteresis.
+     */
+    fun activeIndexAt(ratio: Float, previousIndex: Int): Int {
+        if (ratios.isEmpty()) return 0
+        var index = previousIndex.coerceIn(ratios.indices)
+        while (index < ratios.lastIndex && ratio >= ratios[index + 1] - SWITCH_EPSILON) index++
+        while (index > 0 && ratio < downRatios.getOrElse(index) { ratios[index] } - SWITCH_EPSILON) index--
+        return index
     }
 
     /** One lens of the back camera: its id and focal length in 35 mm equivalent millimetres. */
@@ -60,6 +107,9 @@ class ZoomStops(val ratios: List<Float>, val physicalIds: List<String?> = ratios
 
         /** Slack so a stop on the edge of the range is not lost to float rounding. */
         private const val RANGE_EPSILON = 0.001f
+
+        /** Slack when a ratio is compared with a switch ratio, so the ratio of the stop itself is on its own lens. */
+        private const val SWITCH_EPSILON = 0.001f
 
         /** Index of the main lens in the focal length order when an ultrawide lens sits below it. */
         private const val MAIN_INDEX_WITH_ULTRAWIDE = 1

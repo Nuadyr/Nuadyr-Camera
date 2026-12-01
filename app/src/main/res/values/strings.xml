@@ -7,6 +7,10 @@
     <string name="flash_off">Flash off</string>
     <string name="flash_on">Flash on</string>
     <string name="flash_description">Flash</string>
+    <string name="flash_unavailable">Flash unavailable</string>
+    <string name="flash_unavailable_description">Flash is not available on this lens. Switch lens to use it.</string>
+    <string name="too_close">Too close to focus. Move back a little.</string>
+    <string name="too_close_try_lens">Too close to focus. Try %1$s or move back.</string>
     <string name="shutter">Take photo</string>
     <string name="camera_loading">Loading camera</string>
     <string name="camera_failed">Couldn\'t start this camera. Tap Flip to try the other one.</string>
