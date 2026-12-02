@@ -1,16 +1,18 @@
 package io.github.nuadyr.camera
 
 import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
-import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import com.camerakit.api.camera2.ext.DngExif
 import com.camerakit.api.camera2.ext.DngOrientation
-import com.camerakit.api.camera2.ext.PngExif
+import com.camerakit.api.camera2.ext.PixelTurn
+import com.camerakit.api.camera2.ext.PngColor
+import com.camerakit.api.camera2.ext.PngWriter
 import com.camerakit.api.camera2.ext.ShotPass
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import kotlin.math.ln
 
 private const val LOG_TAG = "PngEncoder"
 
@@ -19,28 +21,25 @@ private const val LOG_TAG = "PngEncoder"
  * contrast, Poisson shot noise, 8-bit 4:2:2 chroma) and written as a PNG. Only RAW shots take this path; a JPEG shot is
  * saved as the JPEG it is (see [PhotoStore]).
  *
- * The PNG step itself loses nothing: it holds exactly the pixels it was given, and every EXIF tag of the DNG (see
- * [DngExif]) is carried into the PNG as an `eXIf` chunk (see [PngExif]), because a platform PNG compressor writes no
- * metadata of its own. Those pixels are the platform's own
- * rendering of the DNG (a plain demosaic and colour conversion, not the camera app's tuned processing) with the pass
- * applied (switch the pass off with [ShotPass.ENABLED]), and the PNG is much larger than a JPEG. Slow (a decode, a turn,
- * the pass, and a compression of the whole frame): call from a background dispatcher.
+ * Nothing is compressed and no bitmap is used after the decode. The platform's decoder is the only DNG decoder there is
+ * and it hands its picture over as a bitmap, so that bitmap is read out once, into bytes, and released. From there the
+ * turn ([PixelTurn]), the pass ([ShotPass]) and the PNG ([PngWriter], with "stored" deflate blocks: the pixel bytes
+ * go into the file unchanged) are all done on the bytes, with no `Bitmap.compress`, no matrix and no bitmap copy. The
+ * file therefore holds exactly the pixels it was given, costs no compression time and is about the size of the raw
+ * pixels. Every EXIF tag of the DNG (see [DngExif]) goes into the PNG as an `eXIf` chunk.
+ *
+ * The pixels are the platform's own rendering of the DNG (a plain demosaic and colour conversion, not the camera app's
+ * tuned processing) with the pass applied (switch the pass off with [ShotPass.ENABLED]). Slow (a decode, a turn, the
+ * pass): call from a background dispatcher.
  */
 object PngEncoder {
-    /** PNG ignores the quality argument: it is always lossless. */
-    private const val PNG_QUALITY_IGNORED = 100
-
-    /** A first guess at the size of a PNG, to size its buffer once: a photo compresses to about this per pixel. */
-    private const val SIZE_HINT_BYTES_PER_PIXEL = 2L
-
-    /** The hint never reserves more than this, whatever the frame size. */
-    private const val SIZE_HINT_MAX_BYTES = 64L * 1024 * 1024
-
-    private const val BYTES_PER_PIXEL = 4
-
     /** The decoder is asked for the whole frame first and, if that fails, for every second pixel each way. */
     private const val FULL_SIZE = 1
     private const val HALF_SIZE = 2
+
+    private const val BYTES_PER_PIXEL = 4
+    private const val OPAQUE: Byte = -1
+    private const val MID_GREY = 0.5
 
     /**
      * A finished PNG, and whether it holds every pixel of the DNG ([fullResolution]) or a half-size version of it, and
@@ -51,11 +50,8 @@ object PngEncoder {
 
     private class Encoded(val bytes: ByteArray, val exifKept: Boolean)
 
-    /** A [ByteArrayOutputStream] that shows its own buffer, so a PNG can be read in place and not copied out first. */
-    private class PngBuffer(size: Int) : ByteArrayOutputStream(size) {
-        fun view(): ByteArray = buf
-        fun length(): Int = count
-    }
+    /** The decoded picture as bytes: 4 per pixel (red, green, blue, alpha), no row padding. */
+    private class Pixels(val bytes: ByteArray, val width: Int, val height: Int, val hasAlpha: Boolean, val color: PngColor?)
 
     /**
      * The upright PNG of [dng] (the bytes of a DNG with its orientation tag set), or null when it cannot be made at
@@ -91,94 +87,106 @@ object PngEncoder {
     }
 
     private fun encode(dng: ByteArray, turnDegrees: Int, sampleSize: Int, shotPass: Boolean): Encoded? {
-        var bitmap: Bitmap? = null
         try {
-            bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(dng))) { decoder, _, _ ->
-                // A software bitmap, so it can be compressed; mutable when the pass can write its result back at once
-                // (a turned bitmap is a new, mutable one anyway).
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                decoder.isMutableRequired = shotPass && turnDegrees == 0
-                if (sampleSize > FULL_SIZE) decoder.setTargetSampleSize(sampleSize)
-            }
-            bitmap = upright(bitmap, turnDegrees)
-            if (shotPass) bitmap = applyShotPass(bitmap)
+            var decoded: Pixels? = decode(dng, sampleSize) ?: return null
+            val hasAlpha = decoded.hasAlpha
+            val color = decoded.color
+            val turned = PixelTurn.clockwise(decoded.bytes, decoded.width, decoded.height, turnDegrees)
+            // Let go of the unturned bytes (when a turn made new ones) before the pass and the PNG need their memory.
+            decoded = null
+            val pixels = turned.bytes
+            if (shotPass) applyShotPass(pixels, turned.width, turned.height)
 
-            val hint = (bitmap.width.toLong() * bitmap.height * SIZE_HINT_BYTES_PER_PIXEL)
-                .coerceIn(0L, SIZE_HINT_MAX_BYTES)
-            val stream = PngBuffer(hint.toInt())
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY_IGNORED, stream)) return null
-            return withExif(stream, dng, bitmap.width, bitmap.height)
+            // The picture is upright now, and the EXIF is written to say so (and to give the size of this picture).
+            val exif = DngExif.extract(dng, turned.width, turned.height)
+            if (exif == null) Log.w(LOG_TAG, "The DNG has no EXIF that could be read, so the PNG is saved without it")
+            val png = PngWriter.write(pixels, turned.width, turned.height, hasAlpha, color, exif)
+            if (png == null) Log.w(LOG_TAG, "The PNG could not be written (sample size $sampleSize)")
+            return png?.let { Encoded(it, exifKept = exif != null) }
         } catch (e: Exception) {
             Log.w(LOG_TAG, "The DNG could not be turned into a PNG (sample size $sampleSize)", e)
             return null
         } catch (e: OutOfMemoryError) {
             Log.w(LOG_TAG, "Out of memory while turning the DNG into a PNG (sample size $sampleSize)", e)
             return null
+        }
+    }
+
+    /**
+     * Decodes [dng] and reads the picture out of the decoder's bitmap into bytes; the bitmap is released before this
+     * returns. The decoder is asked for a software bitmap and for colours that are not premultiplied, so the bytes are
+     * the picture's own. Null when the bitmap cannot be read.
+     */
+    private fun decode(dng: ByteArray, sampleSize: Int): Pixels? {
+        var bitmap: Bitmap? = null
+        try {
+            bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(dng))) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isUnpremultipliedRequired = true
+                if (sampleSize > FULL_SIZE) decoder.setTargetSampleSize(sampleSize)
+            }
+            if (bitmap.config != Bitmap.Config.ARGB_8888) {
+                // A 16-bit decode (a wide-gamut source) is brought to 8 bits, which is what the pass and the PNG hold
+                // here. The only bitmap copy left in the pipeline, and only for such a decode.
+                val eightBit = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+                bitmap.recycle()
+                bitmap = eightBit
+            }
+            val width = bitmap.width
+            val height = bitmap.height
+            val raw = ByteArray(bitmap.byteCount)
+            bitmap.copyPixelsToBuffer(ByteBuffer.wrap(raw))
+            val rowBytes = bitmap.rowBytes
+            val packed = if (rowBytes == width * BYTES_PER_PIXEL) {
+                raw
+            } else {
+                // Rows padded in the bitmap: packed to the front, row by row (a row never overlaps itself).
+                for (y in 1 until height) raw.copyInto(raw, y * width * BYTES_PER_PIXEL, y * rowBytes, y * rowBytes + width * BYTES_PER_PIXEL)
+                raw.copyOf(width * height * BYTES_PER_PIXEL)
+            }
+            return Pixels(packed, width, height, hasAlpha = bitmap.hasAlpha() && !allOpaque(packed), color = pngColor(bitmap.colorSpace))
         } finally {
             bitmap?.recycle()
         }
     }
 
-    /**
-     * The PNG held in [stream] with the EXIF of [dng] added as an `eXIf` chunk. The picture in the PNG is [width] x
-     * [height] and upright, and the EXIF is written to say so. When the EXIF cannot be read from the DNG or put into the
-     * PNG, the PNG comes back as it is, marked as without its EXIF, so the caller can keep the DNG that holds it.
-     */
-    private fun withExif(stream: PngBuffer, dng: ByteArray, width: Int, height: Int): Encoded {
-        val exif = DngExif.extract(dng, width, height)
-        if (exif == null) {
-            Log.w(LOG_TAG, "The DNG has no EXIF that could be read, so the PNG is saved without it")
-            return Encoded(stream.toByteArray(), exifKept = false)
+    /** Whether every alpha byte of [pixels] is 255, so the PNG can leave alpha out. */
+    private fun allOpaque(pixels: ByteArray): Boolean {
+        var at = BYTES_PER_PIXEL - 1
+        while (at < pixels.size) {
+            if (pixels[at] != OPAQUE) return false
+            at += BYTES_PER_PIXEL
         }
-        val embedded = PngExif.embed(stream.view(), stream.length(), exif)
-        if (embedded == null) {
-            Log.w(LOG_TAG, "The EXIF could not be added to the PNG, so the PNG is saved without it")
-            return Encoded(stream.toByteArray(), exifKept = false)
-        }
-        return Encoded(embedded, exifKept = true)
-    }
-
-    /** [bitmap] turned clockwise by [degrees] (a multiple of 90): a new bitmap, the old one recycled, or the same one for 0. */
-    private fun upright(bitmap: Bitmap, degrees: Int): Bitmap {
-        if (degrees == 0) return bitmap
-        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-        val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, false)
-        if (turned !== bitmap) bitmap.recycle()
-        return turned
+        return true
     }
 
     /**
-     * Runs [ShotPass] on the pixels of [bitmap] and returns the bitmap that holds the result (the same one, or an
-     * 8-bit mutable copy when the decoder gave another format). The pixels go through as raw bytes in the bitmap's own
-     * colour space, so a wide-gamut photo is not squeezed into sRGB. Returns [bitmap] as it was when the pass cannot
-     * run. It works on the upright picture, so "horizontal" in the 4:2:2 stage is the photo's own horizontal.
+     * What the PNG says about its colours, from the decoder's colour space: the sRGB chunk for sRGB, otherwise the
+     * space's own primaries and white point (cHRM) and the gamma that its transfer curve has at mid grey (gAMA), which
+     * is the closest a PNG gets to a profile without writing one. Null (no colour chunks) for a space that is not RGB.
      */
-    private fun applyShotPass(bitmap: Bitmap): Bitmap {
-        var target = bitmap
+    private fun pngColor(space: ColorSpace?): PngColor? {
+        if (space == null) return null
+        if (space == ColorSpace.get(ColorSpace.Named.SRGB)) return PngColor.SRGB
+        val rgb = space as? ColorSpace.Rgb ?: return null
+        val primaries = rgb.primaries
+        val white = rgb.whitePoint
+        val decoded = rgb.eotf.applyAsDouble(MID_GREY)
+        val exponent = if (decoded > 0.0 && decoded < 1.0) ln(decoded) / ln(MID_GREY) else 0.0
+        val chromaticities = floatArrayOf(white[0], white[1], primaries[0], primaries[1], primaries[2], primaries[3], primaries[4], primaries[5])
+        return PngColor(srgb = false, chromaticities = chromaticities, gamma = if (exponent > 0.0) (1.0 / exponent).toFloat() else null)
+    }
+
+    /**
+     * Runs [ShotPass] on [pixels] ([width] x [height], 4 bytes each) in place. The pixels are left as they were when the
+     * pass cannot run. It works on the upright picture, so "horizontal" in the 4:2:2 stage is the photo's own horizontal.
+     */
+    private fun applyShotPass(pixels: ByteArray, width: Int, height: Int) {
         val started = SystemClock.elapsedRealtime()
-        if (target.config != Bitmap.Config.ARGB_8888 || !target.isMutable) {
-            // A 16-bit decode (a wide-gamut source) is brought to 8 bits, which is what the pass and a PNG hold here;
-            // a bitmap that cannot be written to is copied into one that can.
-            val eightBit = target.copy(Bitmap.Config.ARGB_8888, true) ?: return bitmap
-            target.recycle()
-            target = eightBit
-        }
-        if (target.rowBytes != target.width * BYTES_PER_PIXEL) {
-            Log.w(LOG_TAG, "The shot pass was skipped: the bitmap cannot be written back as it is")
-            return target
-        }
-
-        val pixels = ByteArray(target.width * target.height * BYTES_PER_PIXEL)
-        val buffer = ByteBuffer.wrap(pixels)
-        target.copyPixelsToBuffer(buffer)
-
-        if (!ShotPass.apply(pixels, target.width, target.height)) {
+        if (!ShotPass.apply(pixels, width, height)) {
             Log.w(LOG_TAG, "The shot pass was skipped: it could not run")
-            return target
+            return
         }
-        buffer.rewind()
-        target.copyPixelsFromBuffer(buffer)
-        Log.i(LOG_TAG, "Shot pass timing: ${SystemClock.elapsedRealtime() - started} ms for ${target.width} x ${target.height}")
-        return target
+        Log.i(LOG_TAG, "Shot pass timing: ${SystemClock.elapsedRealtime() - started} ms for $width x $height")
     }
 }
