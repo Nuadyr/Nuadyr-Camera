@@ -5,7 +5,9 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
+import com.camerakit.api.camera2.ext.DngExif
 import com.camerakit.api.camera2.ext.DngOrientation
+import com.camerakit.api.camera2.ext.PngExif
 import com.camerakit.api.camera2.ext.ShotPass
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -17,7 +19,9 @@ private const val LOG_TAG = "PngEncoder"
  * contrast, Poisson shot noise, 8-bit 4:2:2 chroma) and written as a PNG. Only RAW shots take this path; a JPEG shot is
  * saved as the JPEG it is (see [PhotoStore]).
  *
- * The PNG step itself loses nothing: it holds exactly the pixels it was given. Those pixels are the platform's own
+ * The PNG step itself loses nothing: it holds exactly the pixels it was given, and every EXIF tag of the DNG (see
+ * [DngExif]) is carried into the PNG as an `eXIf` chunk (see [PngExif]), because a platform PNG compressor writes no
+ * metadata of its own. Those pixels are the platform's own
  * rendering of the DNG (a plain demosaic and colour conversion, not the camera app's tuned processing) with the pass
  * applied (switch the pass off with [ShotPass.ENABLED]), and the PNG is much larger than a JPEG. Slow (a decode, a turn,
  * the pass, and a compression of the whole frame): call from a background dispatcher.
@@ -38,8 +42,20 @@ object PngEncoder {
     private const val FULL_SIZE = 1
     private const val HALF_SIZE = 2
 
-    /** A finished PNG, and whether it holds every pixel of the DNG ([fullResolution]) or a half-size version of it. */
-    class Png(val bytes: ByteArray, val fullResolution: Boolean)
+    /**
+     * A finished PNG, and whether it holds every pixel of the DNG ([fullResolution]) or a half-size version of it, and
+     * whether the DNG's EXIF is in it ([exifKept]). A PNG without its EXIF is not the whole shot: the caller keeps the
+     * DNG next to it.
+     */
+    class Png(val bytes: ByteArray, val fullResolution: Boolean, val exifKept: Boolean)
+
+    private class Encoded(val bytes: ByteArray, val exifKept: Boolean)
+
+    /** A [ByteArrayOutputStream] that shows its own buffer, so a PNG can be read in place and not copied out first. */
+    private class PngBuffer(size: Int) : ByteArrayOutputStream(size) {
+        fun view(): ByteArray = buf
+        fun length(): Int = count
+    }
 
     /**
      * The upright PNG of [dng] (the bytes of a DNG with its orientation tag set), or null when it cannot be made at
@@ -61,8 +77,10 @@ object PngEncoder {
         val turnDegrees = if (neutralised && tag != null) DngOrientation.degrees(tag) else 0
         try {
             for (sampleSize in intArrayOf(FULL_SIZE, HALF_SIZE)) {
-                val bytes = encode(dng, turnDegrees, sampleSize, shotPass)
-                if (bytes != null) return Png(bytes, fullResolution = sampleSize == FULL_SIZE)
+                val encoded = encode(dng, turnDegrees, sampleSize, shotPass)
+                if (encoded != null) {
+                    return Png(encoded.bytes, fullResolution = sampleSize == FULL_SIZE, exifKept = encoded.exifKept)
+                }
                 Log.w(LOG_TAG, "No PNG at sample size $sampleSize" + if (sampleSize == FULL_SIZE) ", trying half size" else "")
             }
             return null
@@ -72,7 +90,7 @@ object PngEncoder {
         }
     }
 
-    private fun encode(dng: ByteArray, turnDegrees: Int, sampleSize: Int, shotPass: Boolean): ByteArray? {
+    private fun encode(dng: ByteArray, turnDegrees: Int, sampleSize: Int, shotPass: Boolean): Encoded? {
         var bitmap: Bitmap? = null
         try {
             bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(dng))) { decoder, _, _ ->
@@ -87,9 +105,9 @@ object PngEncoder {
 
             val hint = (bitmap.width.toLong() * bitmap.height * SIZE_HINT_BYTES_PER_PIXEL)
                 .coerceIn(0L, SIZE_HINT_MAX_BYTES)
-            val stream = ByteArrayOutputStream(hint.toInt())
+            val stream = PngBuffer(hint.toInt())
             if (!bitmap.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY_IGNORED, stream)) return null
-            return stream.toByteArray()
+            return withExif(stream, dng, bitmap.width, bitmap.height)
         } catch (e: Exception) {
             Log.w(LOG_TAG, "The DNG could not be turned into a PNG (sample size $sampleSize)", e)
             return null
@@ -99,6 +117,25 @@ object PngEncoder {
         } finally {
             bitmap?.recycle()
         }
+    }
+
+    /**
+     * The PNG held in [stream] with the EXIF of [dng] added as an `eXIf` chunk. The picture in the PNG is [width] x
+     * [height] and upright, and the EXIF is written to say so. When the EXIF cannot be read from the DNG or put into the
+     * PNG, the PNG comes back as it is, marked as without its EXIF, so the caller can keep the DNG that holds it.
+     */
+    private fun withExif(stream: PngBuffer, dng: ByteArray, width: Int, height: Int): Encoded {
+        val exif = DngExif.extract(dng, width, height)
+        if (exif == null) {
+            Log.w(LOG_TAG, "The DNG has no EXIF that could be read, so the PNG is saved without it")
+            return Encoded(stream.toByteArray(), exifKept = false)
+        }
+        val embedded = PngExif.embed(stream.view(), stream.length(), exif)
+        if (embedded == null) {
+            Log.w(LOG_TAG, "The EXIF could not be added to the PNG, so the PNG is saved without it")
+            return Encoded(stream.toByteArray(), exifKept = false)
+        }
+        return Encoded(embedded, exifKept = true)
     }
 
     /** [bitmap] turned clockwise by [degrees] (a multiple of 90): a new bitmap, the old one recycled, or the same one for 0. */

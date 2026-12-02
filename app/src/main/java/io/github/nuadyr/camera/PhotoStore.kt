@@ -15,8 +15,9 @@ import java.util.Locale
 /**
  * Saves shots into Pictures/Nuadyr Camera through MediaStore, by what the lens delivered:
  *  - a lens that supports RAW delivers a DNG, which is converted: the PNG pipeline (see [PngEncoder]) is applied to it
- *    and only the PNG is saved. The DNG is not kept next to it; it is saved, as a DNG, only when no PNG could be
- *    made or written, so a shot is never lost;
+ *    and only the PNG is saved, with every EXIF tag of the DNG in it (an `eXIf` chunk). The DNG is not kept next to
+ *    it; it is saved, as a DNG, only when no PNG could be made or written, or when the PNG is half size or could not
+ *    take the EXIF, so a shot is never lost;
  *  - any other lens delivers a JPEG: it is saved as a JPEG, untouched, with no PNG and no per-shot pass.
  *
  * An app that only writes its own new media through MediaStore needs no storage permission on Android 10+,
@@ -64,7 +65,8 @@ object PhotoStore {
                     val uri = write(context, png.bytes, "Nuadyr_$shotStamp.png", MIME_PNG)
                     Log.i(LOG_TAG, "Save timing: PNG made from the DNG in ${encoded - started} ms " +
                         "(${png.bytes.size / BYTES_PER_KIB} KiB), written in ${SystemClock.elapsedRealtime() - encoded} ms")
-                    if (!png.fullResolution) keepDng(context, dng, shotStamp)
+                    // A PNG that is not the whole shot (half size, or without the EXIF of the DNG) leaves the DNG next to it.
+                    if (!png.fullResolution || !png.exifKept) keepDng(context, dng, shotStamp)
                     return uri
                 } catch (e: IOException) {
                     Log.w(LOG_TAG, "Could not save the PNG, the DNG is kept", e)
@@ -75,15 +77,16 @@ object PhotoStore {
     }
 
     /**
-     * Saves the DNG next to a PNG that is only half size, so the full frame is not lost with it. Best effort: the PNG
-     * is already saved, so a failure here is logged and nothing more.
+     * Saves the DNG next to a PNG that is only half size or that could not take the DNG's EXIF, so the full frame, or
+     * the metadata, is not lost with it. Best effort: the PNG is already saved, so a failure here is logged and nothing
+     * more.
      */
     private fun keepDng(context: Context, dng: ByteArray, shotStamp: String) {
         try {
             write(context, dng, "Nuadyr_$shotStamp.dng", MIME_DNG)
-            Log.w(LOG_TAG, "The PNG is half size, so the DNG is kept next to it")
+            Log.w(LOG_TAG, "The PNG is half size or has no EXIF, so the DNG is kept next to it")
         } catch (e: IOException) {
-            Log.w(LOG_TAG, "Could not keep the DNG next to the half-size PNG", e)
+            Log.w(LOG_TAG, "Could not keep the DNG next to the PNG", e)
         }
     }
 
