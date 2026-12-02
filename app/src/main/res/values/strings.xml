@@ -25,6 +25,7 @@
     <string name="screen_flash_off">Screen flash off</string>
     <string name="screen_flash_description">Front camera: light the screen white while taking the photo</string>
     <string name="ev_value">EV %1$+.1f</string>
+    <string name="ev_reset">Reset</string>
     <string name="ev_reset_description">Exposure %1$s. Tap to reset to zero</string>
     <string name="ev_slider_description">Exposure compensation</string>
     <string name="zoom_stop_whole">%1$d×</string>

@@ -22,9 +22,10 @@ object PhotoStore {
     const val ALBUM = "Nuadyr Camera"
 
     /**
-     * Photos are saved as lossless PNGs, made from the camera's JPEG (see [PngEncoder]), on every lens. That does not
-     * depend on RAW, so a lens that cannot deliver it saves a PNG like any other. False saves the camera's own JPEG
-     * untouched, as before.
+     * Photos are saved as lossless PNGs, made from the camera's JPEG (see [PngEncoder]) after the per-shot pass
+     * (micro contrast, Poisson noise, 4:2:2 chroma; see [com.camerakit.api.camera2.ext.ShotPass]), on every lens. That
+     * does not depend on RAW, so a lens that cannot deliver it saves a PNG like any other. False saves the camera's own
+     * JPEG untouched, without the pass, as before.
      */
     const val PNG_PHOTOS = true
 

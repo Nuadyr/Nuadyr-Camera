@@ -5,10 +5,6 @@ import android.content.Context.CAMERA_SERVICE
 import android.content.SharedPreferences
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.hardware.camera2.*
 import android.media.Image
 import android.media.ImageReader
@@ -29,7 +25,6 @@ import com.camerakit.type.LensInfo
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import kotlin.math.sqrt
 
 @RequiresApi(21)
 @SuppressWarnings("MissingPermission")
@@ -172,34 +167,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var zoomRatioUpper = ZoomStops.MAIN_RATIO
     private val calibrationTimeout = Runnable { finishCalibration("timed out") }
 
-    // Low light still assist (see LowLightAssist). It decides when a dark shot is taken and which frame of a short
-    // burst is kept; it never changes what a frame contains. The gyroscope is only listened to while a dark shot
-    // waits for the phone to settle.
-    private val sensorManager: SensorManager? = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val gyroscope: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-    private val steadinessGate = SteadinessGate()
-
-    @Volatile
-    private var gyroListening = false
-
-    private val gyroListener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
-            val x = event.values[0]
-            val y = event.values[1]
-            val z = event.values[2]
-            steadinessGate.onSample(event.timestamp, sqrt(x * x + y * y + z * z))
-        }
-
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-        }
-    }
+    // Low light still assist (see LowLightAssist). It decides which frame of a short burst is kept; it adds no wait of
+    // its own (no extra autofocus wait, no wait for a steady phone) and never changes what a frame contains.
 
     // True while the photo being taken uses the assist. Decided once, when the shutter is pressed.
     @Volatile
     private var assistedShot = false
-
-    // Uptime after which an assisted shot stops waiting for autofocus to lock.
-    private var afWaitDeadline = 0L
 
     // The burst of the assisted shot in progress, null when there is none.
     @Volatile
@@ -995,7 +968,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 afTriggered = true
                 captureState = STATE_WAITING_LOCK
                 waitingFrames = 0
-                afWaitDeadline = SystemClock.uptimeMillis() + LowLightAssist.AF_WAIT_MILLIS
                 captureSession.capture(previewRequestBuilder.build(), captureCallback, cameraHandler)
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, null)
             } catch (e: Exception) {
@@ -1121,18 +1093,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /**
-     * Whether the AF lock has been waited for long enough. A normal shot waits a handful of frames. In the dark,
-     * autofocus needs far longer (the frames are long and the search is slow), and a photo taken while it is still
-     * searching comes out of focus, so an assisted shot waits on the clock instead, up to
-     * [LowLightAssist.AF_WAIT_MILLIS], and is taken anyway after that.
+     * Whether the AF lock has been waited for long enough: a handful of frames, and then the shot is taken anyway.
+     * Every shot waits the same, assisted or not; the low light assist does not wait for autofocus any longer.
      */
-    private fun afWaitExpired(): Boolean {
-        return if (assistedShot) {
-            SystemClock.uptimeMillis() >= afWaitDeadline
-        } else {
-            waitingFrames >= AF_WAIT_FRAMES
-        }
-    }
+    private fun afWaitExpired(): Boolean = waitingFrames >= AF_WAIT_FRAMES
 
     /** The frames of one assisted shot. Its counters are only changed on the camera thread. */
     private class Burst(val session: CameraCaptureSession, val builder: CaptureRequest.Builder) {
@@ -1145,38 +1109,22 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /**
-     * Assisted still, in three steps, none of which changes the pixels of a frame:
-     *  1. wait (at most [LowLightAssist.STEADY_WAIT_MILLIS]) until the gyroscope says the phone is steady;
-     *  2. fire the still request [LowLightAssist.BURST_FRAMES] times, one after the other, so the lens keeps the
+     * Assisted still, in two steps, neither of which changes the pixels of a frame and neither of which waits:
+     *  1. fire the still request [LowLightAssist.BURST_FRAMES] times, one after the other, so the lens keeps the
      *     autofocus lock and each JPEG is collected before the next frame is fired;
-     *  3. keep the sharpest frame (see [BurstFramePicker]) and hand over its JPEG bytes as they are.
-     * If a frame never arrives the frames in hand are used, and if none arrive the photo is taken the way a single
-     * shot is, so the assist cannot cost the photo.
+     *  2. keep the sharpest frame (see [BurstFramePicker]) and hand over its JPEG bytes as they are.
+     * The first frame goes out at once: the shot does not hold back for autofocus beyond what every shot does, and
+     * does not wait for a steady hand. If a frame never arrives the frames in hand are used, and if none arrive the
+     * photo is taken the way a single shot is, so the assist cannot cost the photo.
      */
     private fun startBurst(session: CameraCaptureSession, builder: CaptureRequest.Builder) {
         val burst = Burst(session, builder)
         this.burst = burst
-        steadinessGate.reset()
-        val listening = startGyro()
-        val steadyDeadline = SystemClock.uptimeMillis() + LowLightAssist.STEADY_WAIT_MILLIS
-
-        cameraHandler.post(object : Runnable {
-            override fun run() {
-                if (this@Camera2.burst !== burst) {
-                    stopGyro()
-                    return
-                }
-
-                val ready = !listening || steadinessGate.isSteady || SystemClock.uptimeMillis() >= steadyDeadline
-                if (ready) {
-                    stopGyro()
-                    burst.startedAt = SystemClock.uptimeMillis()
-                    fireBurstFrame(burst)
-                } else {
-                    cameraHandler.postDelayed(this, LowLightAssist.STEADY_POLL_MILLIS)
-                }
-            }
-        })
+        cameraHandler.post {
+            if (this.burst !== burst) return@post
+            burst.startedAt = SystemClock.uptimeMillis()
+            fireBurstFrame(burst)
+        }
     }
 
     private fun fireBurstFrame(burst: Burst) {
@@ -1291,22 +1239,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val burst = burst ?: return
         this.burst = null
         burst.watchdog?.let { cameraHandler.removeCallbacks(it) }
-        stopGyro()
-    }
-
-    private fun startGyro(): Boolean {
-        val manager = sensorManager ?: return false
-        val sensor = gyroscope ?: return false
-        if (!gyroListening) {
-            gyroListening = manager.registerListener(gyroListener, sensor, SensorManager.SENSOR_DELAY_GAME, cameraHandler)
-        }
-        return gyroListening
-    }
-
-    private fun stopGyro() {
-        if (!gyroListening) return
-        gyroListening = false
-        sensorManager?.unregisterListener(gyroListener)
     }
 
     /**

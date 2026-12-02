@@ -2,7 +2,7 @@
 
 # Nuadyr Camera: Minimal Open-Source Android Camera App
 
-**Nuadyr Camera is a free, open-source photo camera for Android 15 and newer.** It takes sharp, lossless PNG photos with true optical lens zoom, exposure control, a level, a grid and a timer, and it has no internet access, no ads and no account.
+**Nuadyr Camera is a free, open-source photo camera for Android 15 and newer.** It takes PNG photos with true optical lens zoom, exposure control, a level, a grid and a timer, and it has no internet access, no ads and no account.
 
 [![CI](https://github.com/Nuadyr/Nuadyr-Camera/actions/workflows/ci.yml/badge.svg)](https://github.com/Nuadyr/Nuadyr-Camera/actions/workflows/ci.yml)
 
@@ -17,8 +17,9 @@ Requires **Android 15 (API 35) or newer**.
 ## Features
 
 - **True optical zoom**: one button per physical lens (for example 0.5×, 1×, 3×) and a pinch that jumps between lenses with a haptic tick. Zoom never rests between lenses, so it is never a blurry sensor crop.
-- **Lossless PNG photos**: every photo, on every lens, is saved as a PNG that holds exactly the pixels of the camera's own quality 100 JPEG. The camera's picture is not edited, but the file is no longer the original JPEG: it is decoded and written again as PNG, so it is much larger and slower to save, and the app does not copy the JPEG's EXIF data into it. This does not need RAW, so it is the same on lenses that cannot deliver it.
-- **Low light assist**: in very dark scenes the shot waits for autofocus and for a steady hand, then keeps the sharpest of three frames. No pixel is altered.
+- **PNG photos**: every photo, on every lens, is saved as a lossless PNG made from the camera's own quality 100 JPEG, after the per-shot pass below. The file is no longer the original JPEG: it is decoded and written again as PNG, so it is much larger and slower to save, and the app does not copy the JPEG's EXIF data into it. This does not need RAW, so it is the same on lenses that cannot deliver it.
+- **Per-shot pass**: every photo gets a micro contrast pass (a small boost of fine local detail), Poisson shot noise (each red, green and blue value I becomes a random draw from Poisson(I), so the grain is stronger in bright areas) and 8-bit 4:2:2 chroma (colour at half the horizontal resolution of brightness). The DNG, when RAW is switched on, is not touched.
+- **Low light assist**: in very dark scenes the shot keeps the sharpest of three frames. It does not wait for autofocus or for a steady hand, and the assist itself alters no pixel.
 - **Exposure compensation**: a slider in the camera's own EV steps, with a reset button.
 - **Timer**: off, 3 s or 10 s with a large countdown.
 - **Grid and level**: rule-of-thirds grid and a horizon line from the gravity sensor that turns green when you are within 1 degree.
@@ -63,7 +64,7 @@ Every module sets API 35 (Android 15) as its minimum.
 Optical only. The app asks the camera for exact lens stops and never for a cropped ratio in between.
 
 ### Does it process or beautify photos?
-No. The picture the camera produces is the picture that is saved: its JPEG is stored as a lossless PNG without any change to the pixels. If the PNG cannot be made, the original JPEG is saved instead, so a photo is never lost.
+Yes, in one fixed way. Every saved photo goes through the per-shot pass: micro contrast, Poisson shot noise and 8-bit 4:2:2 chroma, in that order, and is stored as a lossless PNG. There is no setting for it; `ShotPass.ENABLED` in the source switches it off. If the PNG cannot be made, the original JPEG is saved instead, without the pass, so a photo is never lost.
 
 ### Where are my photos?
 In `Pictures/Nuadyr Camera`, visible in any gallery app.

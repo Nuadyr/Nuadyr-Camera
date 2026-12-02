@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +52,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -92,6 +95,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private const val NOTICE_MILLIS = 2_500L
 
@@ -125,6 +129,13 @@ private const val LOADING_FADE_MILLIS = 200
 
 /** Smallest side of a zoom stop button, the usual touch target size. */
 private val ZoomStopMinSize = 48.dp
+
+/** Wide enough for "EV +0.0" and "EV -3.0" in the label style, so the slider does not shift as the value changes. */
+private val EvReadoutWidth = 76.dp
+
+private const val EV_INACTIVE_TRACK_ALPHA = 0.3f
+private const val EV_ACTIVE_TICK_ALPHA = 0.5f
+private const val EV_INACTIVE_TICK_ALPHA = 0.5f
 
 private val LoadingIndicatorSize = 48.dp
 private val LoadingIndicatorStroke = 4.dp
@@ -323,6 +334,13 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                     },
                 )
             }
+            // Only where the camera has an exposure range; the bar keeps no space otherwise.
+            if (controller.evAvailable) {
+                ExposureBar(
+                    controller = controller,
+                    onTick = { hostView.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK) },
+                )
+            }
             OptionsBar(settings = settings)
             ControlBar(
                 controller = controller,
@@ -495,6 +513,66 @@ private fun ZoomStopBar(stops: List<Float>, selected: Float, onSelect: (Float) -
                 )
             }
         }
+    }
+}
+
+/**
+ * Exposure compensation: the EV readout, a slider that rests only on the camera's own EV steps (one slider position per
+ * step the camera accepts, so there is no value in between), and a Reset button back to zero. Reset is disabled while
+ * the exposure is already at zero.
+ */
+@Composable
+private fun ExposureBar(controller: CameraController, onTick: () -> Unit) {
+    val readout = stringResource(R.string.ev_value, controller.evValue)
+    val sliderDescription = stringResource(R.string.ev_slider_description)
+    val resetDescription = stringResource(R.string.ev_reset_description, readout)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = BAR_SCRIM_ALPHA))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = readout,
+            maxLines = 1,
+            color = Color.White,
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.width(EvReadoutWidth),
+        )
+        Slider(
+            value = controller.evIndex.toFloat(),
+            onValueChange = { value ->
+                val index = value.roundToInt()
+                if (index != controller.evIndex) {
+                    controller.setExposure(index)
+                    onTick()
+                }
+            },
+            valueRange = controller.evMin.toFloat()..controller.evMax.toFloat(),
+            // The positions in between the two ends: with them the thumb snaps to one EV step at a time.
+            steps = (controller.evMax - controller.evMin - 1).coerceAtLeast(0),
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = EV_INACTIVE_TRACK_ALPHA),
+                activeTickColor = Color.Black.copy(alpha = EV_ACTIVE_TICK_ALPHA),
+                inactiveTickColor = Color.White.copy(alpha = EV_INACTIVE_TICK_ALPHA),
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .semantics { contentDescription = sliderDescription },
+        )
+        ControlButton(
+            label = stringResource(R.string.ev_reset),
+            description = resetDescription,
+            onClick = {
+                controller.setExposure(0)
+                onTick()
+            },
+            enabled = controller.evIndex != 0,
+            modifier = Modifier.padding(start = 8.dp),
+        )
     }
 }
 

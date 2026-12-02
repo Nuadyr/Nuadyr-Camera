@@ -35,8 +35,8 @@ private const val MAIN_ZOOM = 1f
 
 /**
  * CameraKit never calls back when a capture fails, so a capture that takes longer than this is given up on. A dark
- * shot adds three bounded steps to the metering a single shot already does (see `LowLightAssist` in :camerakit):
- * autofocus up to 2 s, the wait for a steady phone up to 0.6 s and the burst up to 8 s, so up to about 10.6 s.
+ * shot adds one bounded step to the metering a single shot already does (see `LowLightAssist` in :camerakit): the
+ * burst, up to 8 s. It no longer waits for autofocus or for a steady phone.
  */
 private const val CAPTURE_TIMEOUT_MILLIS = 20_000L
 

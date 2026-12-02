@@ -50,14 +50,17 @@ class LowLightAssistTest {
     }
 
     @Test
-    fun theBurstHasMoreThanOneFrameAndEveryWaitIsBounded() {
+    fun theBurstHasMoreThanOneFrameAndItsWaitsAreBounded() {
         assertTrue(LowLightAssist.BURST_FRAMES >= 2)
-        assertTrue(LowLightAssist.AF_WAIT_MILLIS in 1..5_000)
-        assertTrue(LowLightAssist.STEADY_WAIT_MILLIS in 1..2_000)
-        assertTrue(LowLightAssist.STEADY_POLL_MILLIS in 1..100)
         assertTrue(LowLightAssist.FRAME_TIMEOUT_MILLIS < LowLightAssist.BURST_TIMEOUT_MILLIS)
-        // The assist's own steps stay well inside the app's 20 s capture timeout.
-        val worstCase = LowLightAssist.AF_WAIT_MILLIS + LowLightAssist.STEADY_WAIT_MILLIS + LowLightAssist.BURST_TIMEOUT_MILLIS
-        assertTrue(worstCase <= 12_000)
+        // The assist's own step stays well inside the app's 20 s capture timeout.
+        assertTrue(LowLightAssist.BURST_TIMEOUT_MILLIS <= 10_000)
+    }
+
+    @Test
+    fun theAssistHasNoWaitForAutofocusOrForASteadyHand() {
+        // The wait constants are gone from the object; the only timings left are the burst's own limits.
+        val timings = LowLightAssist::class.java.declaredFields.map { it.name }.filter { it.endsWith("MILLIS") }.toSet()
+        assertTrue(timings == setOf("FRAME_TIMEOUT_MILLIS", "BURST_TIMEOUT_MILLIS"))
     }
 }
