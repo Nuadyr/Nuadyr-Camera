@@ -88,13 +88,18 @@ object PngEncoder {
 
     private fun encode(dng: ByteArray, turnDegrees: Int, sampleSize: Int, shotPass: Boolean): Encoded? {
         try {
-            var decoded: Pixels? = decode(dng, sampleSize) ?: return null
-            val hasAlpha = decoded.hasAlpha
-            val color = decoded.color
-            val turned = PixelTurn.clockwise(decoded.bytes, decoded.width, decoded.height, turnDegrees)
-            // Let go of the unturned bytes (when a turn made new ones) before the pass and the PNG need their memory.
-            decoded = null
-            val pixels = turned.bytes
+            val hasAlpha: Boolean
+            val color: PngColor?
+            val turned: PixelTurn.Turned
+            // The decoded picture only lives inside this block, so its unturned bytes (when a turn made new ones) can
+            // be let go of before the pass and the PNG need their memory.
+            run {
+                val decoded = decode(dng, sampleSize) ?: return null
+                hasAlpha = decoded.hasAlpha
+                color = decoded.color
+                turned = PixelTurn.clockwise(decoded.bytes, decoded.width, decoded.height, turnDegrees)
+            }
+            val pixels = turned.pixels
             if (shotPass) applyShotPass(pixels, turned.width, turned.height)
 
             // The picture is upright now, and the EXIF is written to say so (and to give the size of this picture).
