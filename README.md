@@ -2,7 +2,7 @@
 
 # Nuadyr Camera: Minimal Open-Source Android Camera App
 
-**Nuadyr Camera is a free, open-source photo camera for Android 15 and newer.** It takes PNG photos with true optical lens zoom, exposure control, a level, a grid and a timer, and it has no internet access, no ads and no account.
+**Nuadyr Camera is a free, open-source photo camera for Android 15 and newer.** It takes RAW (DNG) and PNG photos on lenses that support RAW, JPEG on the others, with true optical lens zoom, exposure control, a level, a grid and a timer, and it has no internet access, no ads and no account.
 
 [![CI](https://github.com/Nuadyr/Nuadyr-Camera/actions/workflows/ci.yml/badge.svg)](https://github.com/Nuadyr/Nuadyr-Camera/actions/workflows/ci.yml)
 
@@ -17,8 +17,9 @@ Requires **Android 15 (API 35) or newer**.
 ## Features
 
 - **True optical zoom**: one button per physical lens (for example 0.5×, 1×, 3×) and a pinch that jumps between lenses with a haptic tick. Zoom never rests between lenses, so it is never a blurry sensor crop.
-- **PNG photos**: every photo, on every lens, is saved as a lossless PNG made from the camera's own quality 100 JPEG, after the per-shot pass below. The file is no longer the original JPEG: it is decoded and written again as PNG, so it is much larger and slower to save, and the app does not copy the JPEG's EXIF data into it. This does not need RAW, so it is the same on lenses that cannot deliver it.
-- **Per-shot pass**: every photo gets a micro contrast pass (a small boost of fine local detail), Poisson shot noise (each red, green and blue value I becomes a random draw from Poisson(I), so the grain is stronger in bright areas) and 8-bit 4:2:2 chroma (colour at half the horizontal resolution of brightness). The DNG, when RAW is switched on, is not touched.
+- **RAW first, JPEG as the fallback**: a lens that supports RAW takes the shot as RAW and saves it as a DNG; any other lens takes it as a JPEG and saves it as a JPEG. A RAW shot is a single frame, so the low light assist burst (which needs JPEG frames) does not run on a RAW lens.
+- **PNG from RAW**: every saved DNG then goes through the PNG pipeline: the DNG is decoded, the per-shot pass below is applied and the result is saved as a lossless PNG next to it (same name, `.png`). The PNG is the platform's own rendering of the DNG, not the camera's tuned JPEG look, and it is much larger. A JPEG shot gets no PNG and no pass.
+- **Per-shot pass**: every PNG made from a DNG gets a micro contrast pass (a small boost of fine local detail), Poisson shot noise (each red, green and blue value I becomes a random draw from Poisson(I), so the grain is stronger in bright areas) and 8-bit 4:2:2 chroma (colour at half the horizontal resolution of brightness). The DNG itself is not touched.
 - **Low light assist**: in very dark scenes the shot keeps the sharpest of three frames. It does not wait for autofocus or for a steady hand, and the assist itself alters no pixel.
 - **Exposure compensation**: a slider in the camera's own EV steps, with a reset button.
 - **Timer**: off, 3 s or 10 s with a large countdown.
@@ -34,7 +35,7 @@ Requires **Android 15 (API 35) or newer**.
 - No `INTERNET` permission: the app cannot send anything off your phone.
 - The only permission is **Camera**. No storage, microphone or location permissions.
 - No ads, no account, no analytics, no backups of app data.
-- Photos are saved with `MediaStore` to `Pictures/Nuadyr Camera` as `Nuadyr_<timestamp>.png`.
+- Photos are saved with `MediaStore` to `Pictures/Nuadyr Camera` as `Nuadyr_<timestamp>.dng` plus `.png` (a lens that supports RAW) or `.jpg` (any other lens).
 
 ## What it does not do
 
@@ -64,7 +65,7 @@ Every module sets API 35 (Android 15) as its minimum.
 Optical only. The app asks the camera for exact lens stops and never for a cropped ratio in between.
 
 ### Does it process or beautify photos?
-Yes, in one fixed way. Every saved photo goes through the per-shot pass: micro contrast, Poisson shot noise and 8-bit 4:2:2 chroma, in that order, and is stored as a lossless PNG. There is no setting for it; `ShotPass.ENABLED` in the source switches it off. If the PNG cannot be made, the original JPEG is saved instead, without the pass, so a photo is never lost.
+Only the PNG made from a DNG. It goes through the per-shot pass: micro contrast, Poisson shot noise and 8-bit 4:2:2 chroma, in that order, and is stored as a lossless PNG next to the untouched DNG. There is no setting for it; `ShotPass.ENABLED` in the source switches it off. A JPEG shot (a lens without RAW) is saved as the camera made it. If the PNG cannot be made, the DNG is kept, so a shot is never lost.
 
 ### Where are my photos?
 In `Pictures/Nuadyr Camera`, visible in any gallery app.

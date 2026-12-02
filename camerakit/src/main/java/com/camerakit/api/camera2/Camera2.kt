@@ -66,6 +66,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var nextShotOrientation = 0
     private var currentShotId = 0L
     private var currentShotOrientation = 0
+    private var currentShotRaw = false
 
     // What auto exposure last metered on the preview: the input of the handheld shutter cap (see ExposureCap).
     private var meteredExposureNs = 0L
@@ -1036,8 +1037,18 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         // Also reached from the capture callback, where an exception would end the camera thread: it fails the shot.
         try {
+            // A lens that supports RAW takes the shot as RAW (a DNG, no JPEG); any other lens takes it as a JPEG. The
+            // low light assist is a burst of JPEG frames, so a RAW shot is a single frame and is never assisted.
+            val rawShot = RawCapture.useRaw(rawReader != null, currentLensProfile()?.hasRaw)
+            currentShotRaw = rawShot
+            if (rawShot) assistedShot = false
             val captureBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-            captureBuilder.addTarget(imageReader.surface)
+            if (rawShot) {
+                attachRawTarget(captureBuilder)
+            } else {
+                clearPendingRaw()
+                captureBuilder.addTarget(imageReader.surface)
+            }
             applyContinuousAf(captureBuilder)
             captureBuilder.set(CaptureRequest.FLASH_MODE, when (effectiveFlash()) {
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
@@ -1047,7 +1058,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             applyExposureCompensation(captureBuilder)
             applyZoom(captureBuilder)
             if (applyHandheldShutterCap(captureBuilder)) applyHighIsoNoiseReduction(captureBuilder)
-            attachRawTarget(captureBuilder)
 
             if (assistedShot) {
                 // The same request a single shot sends, fired up to LowLightAssist.BURST_FRAMES times.
@@ -1422,11 +1432,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         pendingRawImage = null
     }
 
-    /** Adds the RAW stream to a single still. A burst takes none: it would be several RAW frames for one photo. */
+    /** Makes the RAW stream the only target of a single still: the shot is a DNG and brings no JPEG. */
     private fun attachRawTarget(builder: CaptureRequest.Builder) {
         clearPendingRaw()
         val reader = rawReader ?: return
-        if (assistedShot) return
         builder.addTarget(reader.surface)
         pendingRawShotId = currentShotId
         pendingRawOrientation = currentShotOrientation
@@ -1465,6 +1474,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val characteristics = cameraCharacteristics
         if (characteristics == null) {
             image.close()
+            failShot("The camera closed before the DNG was written")
             return
         }
         val orientation = RawCapture.exifOrientation(pendingRawOrientation)
@@ -1482,8 +1492,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     dng.close()
                 }
                 onRawPhoto(stream.toByteArray(), shotId)
+                // The DNG is the shot: the app takes it from onRawPhoto, so the shot is over and no JPEG is waited for.
+                cameraHandler.post { if (currentShotId == shotId && currentShotRaw) photoCallback = null }
             } catch (e: Exception) {
                 Log.e("Camera2", "Could not write the DNG", e)
+                cameraHandler.post { if (currentShotId == shotId && currentShotRaw) failShot("The DNG could not be written") }
             } finally {
                 image.close()
             }

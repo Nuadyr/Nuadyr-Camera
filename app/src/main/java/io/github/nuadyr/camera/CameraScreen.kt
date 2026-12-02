@@ -230,12 +230,12 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                         screenFlashLit = true
                         delay(SCREEN_FLASH_LEAD_MILLIS)
                     }
-                    val jpeg = controller.capture()
-                    if (jpeg == null) {
+                    val shot = controller.capture()
+                    if (shot == null) {
                         notice = Notice(failedText)
                     } else {
                         // Saved in the background, so the shutter is free again as soon as the camera has the shot.
-                        controller.saveInBackground(jpeg, controller.shotStamp) { saved ->
+                        controller.saveInBackground(shot, controller.shotStamp) { saved ->
                             notice = Notice(if (saved) savedText else failedText)
                         }
                     }

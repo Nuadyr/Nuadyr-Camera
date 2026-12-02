@@ -2,6 +2,8 @@ package com.camerakit.api.camera2.ext
 
 import android.media.ExifInterface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RawCaptureTest {
@@ -18,5 +20,19 @@ class RawCaptureTest {
     fun wrapsAnyAngle() {
         assertEquals(ExifInterface.ORIENTATION_ROTATE_90, RawCapture.exifOrientation(450))
         assertEquals(ExifInterface.ORIENTATION_ROTATE_270, RawCapture.exifOrientation(-90))
+    }
+
+    @Test
+    fun takesRawOnlyWhenTheStreamAndTheLensBothSupportIt() {
+        assertTrue(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = true))
+        assertFalse(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = false))
+        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = true))
+        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = false))
+    }
+
+    @Test
+    fun anUnreadLensLeavesTheDecisionToTheStream() {
+        assertTrue(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = null))
+        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = null))
     }
 }

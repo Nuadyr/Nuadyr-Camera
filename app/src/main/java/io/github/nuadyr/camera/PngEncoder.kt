@@ -11,15 +11,14 @@ import java.nio.ByteBuffer
 private const val LOG_TAG = "PngEncoder"
 
 /**
- * Turns the camera's JPEG into a PNG, on the way running every shot through [ShotPass] (micro contrast, Poisson shot
- * noise, 8-bit 4:2:2 chroma). It works on the bytes of any shot, so it does not matter which lens took the photo,
- * whether that lens can deliver RAW, or whether the shot came from a single still or the low light assist: every one
- * of them ends as the same JPEG bytes and takes the same path from here.
+ * The PNG pipeline of a RAW shot: the saved DNG is decoded by the platform, run through [ShotPass] (micro contrast,
+ * Poisson shot noise, 8-bit 4:2:2 chroma) and written as a PNG. Only RAW shots take this path; a JPEG shot is saved as
+ * the JPEG it is (see [PhotoStore]).
  *
- * The PNG step itself loses nothing: it holds exactly the pixels it was given. Those pixels are the JPEG's decoded
- * pixels with the pass applied, so the saved photo is no longer the camera's picture untouched (switch the pass off
- * with [ShotPass.ENABLED]). The pass cannot bring back detail the JPEG already dropped, and the PNG is much larger than
- * the JPEG. Slow (a decode, the pass, and a compression of the whole frame): call from a background dispatcher.
+ * The PNG step itself loses nothing: it holds exactly the pixels it was given. Those pixels are the platform's own
+ * rendering of the DNG (a plain demosaic and colour conversion, not the camera app's tuned processing) with the pass
+ * applied (switch the pass off with [ShotPass.ENABLED]), and the PNG is much larger than a JPEG. Slow (a decode, the
+ * pass, and a compression of the whole frame): call from a background dispatcher.
  */
 object PngEncoder {
     /** PNG ignores the quality argument: it is always lossless. */
@@ -34,16 +33,17 @@ object PngEncoder {
     private const val BYTES_PER_PIXEL = 4
 
     /**
-     * The PNG of [jpeg], upright, or null when it cannot be made (the caller then keeps the JPEG, so a photo is never
-     * lost). The decoder applies the JPEG's own orientation tag, so a photo that is turned by its tag comes out turned.
+     * The PNG of [image] (the bytes of a DNG), upright, or null when it cannot be made (the caller then keeps the DNG,
+     * so a shot is never lost). The decoder applies the file's own orientation tag, so a shot that is turned by its tag
+     * comes out turned.
      * When the pass cannot run (an unexpected pixel layout) the PNG holds the unprocessed pixels: the shot is kept
      * rather than lost. Memory is not economised for the pass; running out of it ends like any other failure here, with
-     * null and the caller saving the JPEG.
+     * null and the caller keeping the DNG.
      */
-    fun fromJpeg(jpeg: ByteArray, shotPass: Boolean = ShotPass.ENABLED): ByteArray? {
+    fun fromImage(image: ByteArray, shotPass: Boolean = ShotPass.ENABLED): ByteArray? {
         var decoded: Bitmap? = null
         try {
-            decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(jpeg))) { decoder, _, _ ->
+            decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(image))) { decoder, _, _ ->
                 // A software bitmap, so it can be compressed; mutable, so the pass can write its result back.
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.isMutableRequired = shotPass
@@ -56,10 +56,10 @@ object PngEncoder {
             if (!decoded.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY_IGNORED, stream)) return null
             return stream.toByteArray()
         } catch (e: Exception) {
-            Log.w(LOG_TAG, "The JPEG could not be turned into a PNG", e)
+            Log.w(LOG_TAG, "The DNG could not be turned into a PNG", e)
             return null
         } catch (e: OutOfMemoryError) {
-            Log.w(LOG_TAG, "Out of memory while turning the JPEG into a PNG", e)
+            Log.w(LOG_TAG, "Out of memory while turning the DNG into a PNG", e)
             return null
         } finally {
             decoded?.recycle()

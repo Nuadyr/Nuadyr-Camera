@@ -183,7 +183,8 @@ fun CameraCharacteristics.toLensProfile(physicalId: String): LensProfile {
             hasOpticalStabilisation = supportsOpticalStabilization(),
             hasFlash = hasFlashUnit(),
             minFocusDiopters = getMinimumFocusDiopters(),
-            binned = getBinnedStream())
+            binned = getBinnedStream(),
+            hasRaw = getRawSizes().isNotEmpty())
 }
 
 /** True when the camera can take a manual shutter time and ISO (auto exposure off). */

@@ -3,7 +3,7 @@ package io.github.nuadyr.camera
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,8 +40,8 @@ private const val MAIN_ZOOM = 1f
  */
 private const val CAPTURE_TIMEOUT_MILLIS = 20_000L
 
-/** How many shots back a late DNG can still be matched to its JPEG's file name. */
-private const val SHOT_STAMP_HISTORY = 8L
+/** The id of no shot: shot ids count up from 1. */
+private const val NO_SHOT = 0L
 
 /**
  * Owns the [CameraKitView] and the camera state the UI needs (flash availability and mode).
@@ -50,7 +50,7 @@ private const val SHOT_STAMP_HISTORY = 8L
 @Stable
 class CameraController(private val context: Context) {
 
-    /** The file name stamp of the shot in progress; its JPEG and its DNG are saved under it. */
+    /** The file name stamp of the shot in progress; its DNG and its PNG are saved under it. */
     @Volatile
     var shotStamp: String = PhotoStore.newStamp()
         private set
@@ -60,9 +60,12 @@ class CameraController(private val context: Context) {
     // One photo is turned into a PNG and written at a time: each decode holds a whole frame in memory.
     private val saveLock = Mutex()
 
-    // The stamp of each recent shot by shot id, so a DNG that arrives after the next shot has started still gets the
-    // name of its own JPEG. Shots that bring no DNG leave an entry behind; old ones are dropped.
-    private val shotStamps = ConcurrentHashMap<Long, String>()
+    // The shot being waited for, and its id: a RAW shot ends with its DNG on a camera thread, a JPEG shot with its JPEG.
+    @Volatile
+    private var awaitedShot: CancellableContinuation<Shot?>? = null
+
+    @Volatile
+    private var awaitedShotId = NO_SHOT
 
     /** True only while the active camera reports flash hardware. Hidden in the UI otherwise. */
     var flashAvailable by mutableStateOf(false)
@@ -174,17 +177,8 @@ class CameraController(private val context: Context) {
         setImageMegaPixels(IMAGE_MEGAPIXELS)
         // CameraKitView keeps the last flash mode in a static field, so start from a known state.
         setFlash(CameraKit.FLASH_OFF)
-        // The DNG arrives on a camera thread, usually just after the JPEG; it is saved under the same stamp.
-        setRawPhotoListener { dng, shotId ->
-            val stamp = shotStamps.remove(shotId) ?: PhotoStore.newStamp()
-            saveScope.launch {
-                try {
-                    PhotoStore.saveRaw(context, dng, stamp)
-                } catch (e: Exception) {
-                    Log.w(LOG_TAG, "Could not save the DNG", e)
-                }
-            }
-        }
+        // A lens that supports RAW delivers its shot as a DNG, on a camera thread, and no JPEG follows it.
+        setRawPhotoListener { dng, shotId -> finishShot(shotId, Shot.Raw(dng)) }
         setCameraListener(object : CameraKitView.CameraListener {
             override fun onOpened() = refreshCameraSupport()
             override fun onZoomStopsChanged() = refreshZoomStops()
@@ -288,32 +282,45 @@ class CameraController(private val context: Context) {
     }
 
     /**
-     * Takes a picture and returns its JPEG bytes, or null if the camera reported that the shot failed (at once) or
-     * never delivered one (after [CAPTURE_TIMEOUT_MILLIS]).
+     * Takes a picture and returns it as the lens delivered it: a [Shot.Raw] from a lens that supports RAW, otherwise a
+     * [Shot.Jpeg]. Null if the camera reported that the shot failed (at once) or never delivered one (after
+     * [CAPTURE_TIMEOUT_MILLIS]).
      */
-    suspend fun capture(): ByteArray? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
+    suspend fun capture(): Shot? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
         val stamp = PhotoStore.newStamp()
         shotStamp = stamp
         val started = SystemClock.elapsedRealtime()
-        suspendCancellableCoroutine<ByteArray?> { continuation ->
-            val shotId = view.captureImage { _, jpeg ->
+        suspendCancellableCoroutine<Shot?> { continuation ->
+            awaitedShot = continuation
+            continuation.invokeOnCancellation { if (awaitedShot === continuation) awaitedShot = null }
+            awaitedShotId = view.captureImage { _, jpeg ->
                 Log.i(LOG_TAG, "Shot timing: the camera delivered its JPEG ${SystemClock.elapsedRealtime() - started} ms after the tap")
-                if (continuation.isActive) continuation.resume(jpeg)
+                // A failed shot (null) ends the wait too, whichever kind it was. It resumes its own wait only, so a
+                // late callback of an earlier shot cannot end this one.
+                if (awaitedShot === continuation) awaitedShot = null
+                if (continuation.isActive) continuation.resume(jpeg?.let { Shot.Jpeg(it) })
             }
-            shotStamps[shotId] = stamp
-            shotStamps.keys.removeAll { it <= shotId - SHOT_STAMP_HISTORY }
         }
     }
 
+    /** Ends the wait of [capture] when [shotId] is the shot it waits for; anything else (a late shot) is dropped. */
+    private fun finishShot(shotId: Long, shot: Shot?) {
+        val continuation = awaitedShot ?: return
+        if (shotId != awaitedShotId || !continuation.isActive) return
+        awaitedShot = null
+        continuation.resume(shot)
+    }
+
     /**
-     * Saves the JPEG of a finished shot (as a PNG, see [PhotoStore.save]) without holding the shutter: the next photo
-     * can be taken while this one is still being written. [onDone] gets true when the photo was saved. It lives in the
-     * controller's own scope, so leaving the screen does not lose a photo that is still being written.
+     * Saves a finished shot (a DNG and the PNG made from it, or a JPEG, see [PhotoStore.save]) without holding the
+     * shutter: the next photo can be taken while this one is still being written. [onDone] gets true when the shot was
+     * saved. It lives in the controller's own scope, so leaving the screen does not lose a shot that is still being
+     * written.
      */
-    fun saveInBackground(jpeg: ByteArray, stamp: String, onDone: (saved: Boolean) -> Unit) {
+    fun saveInBackground(shot: Shot, stamp: String, onDone: (saved: Boolean) -> Unit) {
         saveScope.launch {
             val saved = try {
-                saveLock.withLock { PhotoStore.save(context, jpeg, stamp) }
+                saveLock.withLock { PhotoStore.save(context, shot, stamp) }
                 true
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "Could not save the photo", e)

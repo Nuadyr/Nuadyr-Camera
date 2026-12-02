@@ -13,7 +13,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Saves photos (as PNGs, see [PNG_PHOTOS]) and their DNGs into Pictures/Nuadyr Camera through MediaStore.
+ * Saves shots into Pictures/Nuadyr Camera through MediaStore, by what the lens delivered:
+ *  - a lens that supports RAW delivers a DNG: it is saved as a DNG, and the PNG pipeline (see [PngEncoder]) is then
+ *    applied to it and saved as a PNG next to it;
+ *  - any other lens delivers a JPEG: it is saved as a JPEG, untouched, with no PNG and no per-shot pass.
  *
  * An app that only writes its own new media through MediaStore needs no storage permission on Android 10+,
  * so none is requested (the one :camerakit declares is removed in the app manifest).
@@ -22,10 +25,9 @@ object PhotoStore {
     const val ALBUM = "Nuadyr Camera"
 
     /**
-     * Photos are saved as lossless PNGs, made from the camera's JPEG (see [PngEncoder]) after the per-shot pass
-     * (micro contrast, Poisson noise, 4:2:2 chroma; see [com.camerakit.api.camera2.ext.ShotPass]), on every lens. That
-     * does not depend on RAW, so a lens that cannot deliver it saves a PNG like any other. False saves the camera's own
-     * JPEG untouched, without the pass, as before.
+     * Whether a saved DNG also gets the PNG pipeline: decoded, run through the per-shot pass (micro contrast, Poisson
+     * noise, 4:2:2 chroma; see [com.camerakit.api.camera2.ext.ShotPass]) and written as a lossless PNG. It only ever
+     * applies to RAW shots; a JPEG shot is saved as the JPEG it is.
      */
     const val PNG_PHOTOS = true
 
@@ -37,36 +39,36 @@ object PhotoStore {
     private const val BYTES_PER_KIB = 1024
     private const val MIME_DNG = "image/x-adobe-dng"
 
-    /** A file name stamp; the photo and the DNG of one shot share it, so they sit side by side. */
+    /** A file name stamp; the DNG and the PNG of one shot share it, so they sit side by side. */
     fun newStamp(): String = LocalDateTime.now().format(stamp)
 
     /**
-     * Blocking: call from a background dispatcher. Saves the shot taken as [jpeg] and returns the content Uri of the
-     * saved photo: a PNG, or the JPEG itself when [PNG_PHOTOS] is off or the PNG could not be made or written, so
-     * the photo is never lost.
+     * Blocking: call from a background dispatcher. Saves [shot] and returns the content Uri of the photo to show: the
+     * JPEG of a JPEG shot, or for a RAW shot the PNG made from its DNG (the DNG itself when the PNG could not be made
+     * or written, so the shot is never lost). A RAW shot is saved when its DNG is written.
      */
     @Throws(IOException::class)
-    fun save(context: Context, jpeg: ByteArray, shotStamp: String = newStamp()): Uri {
-        val started = SystemClock.elapsedRealtime()
-        val png = if (PNG_PHOTOS) PngEncoder.fromJpeg(jpeg) else null
-        val encoded = SystemClock.elapsedRealtime()
-        if (png != null) {
-            try {
-                val uri = write(context, png, "Nuadyr_$shotStamp.png", MIME_PNG)
-                Log.i(LOG_TAG, "Save timing: PNG made in ${encoded - started} ms (${png.size / BYTES_PER_KIB} KiB), " +
-                    "written in ${SystemClock.elapsedRealtime() - encoded} ms")
-                return uri
-            } catch (e: IOException) {
-                Log.w(LOG_TAG, "Could not save the PNG, saving the JPEG instead", e)
-            }
-        }
-        return write(context, jpeg, "Nuadyr_$shotStamp.jpg", MIME_JPEG)
+    fun save(context: Context, shot: Shot, shotStamp: String = newStamp()): Uri = when (shot) {
+        is Shot.Jpeg -> write(context, shot.bytes, "Nuadyr_$shotStamp.jpg", MIME_JPEG)
+        is Shot.Raw -> saveRawShot(context, shot.dng, shotStamp)
     }
 
-    /** Blocking: call from a background dispatcher. Saves the DNG that comes with a photo. */
-    @Throws(IOException::class)
-    fun saveRaw(context: Context, dng: ByteArray, shotStamp: String): Uri =
-        write(context, dng, "Nuadyr_$shotStamp.dng", MIME_DNG)
+    private fun saveRawShot(context: Context, dng: ByteArray, shotStamp: String): Uri {
+        val dngUri = write(context, dng, "Nuadyr_$shotStamp.dng", MIME_DNG)
+        if (!PNG_PHOTOS) return dngUri
+        val started = SystemClock.elapsedRealtime()
+        val png = PngEncoder.fromImage(dng) ?: return dngUri
+        val encoded = SystemClock.elapsedRealtime()
+        return try {
+            val uri = write(context, png, "Nuadyr_$shotStamp.png", MIME_PNG)
+            Log.i(LOG_TAG, "Save timing: PNG made from the DNG in ${encoded - started} ms (${png.size / BYTES_PER_KIB} KiB), " +
+                "written in ${SystemClock.elapsedRealtime() - encoded} ms")
+            uri
+        } catch (e: IOException) {
+            Log.w(LOG_TAG, "Could not save the PNG, the DNG is kept", e)
+            dngUri
+        }
+    }
 
     private fun write(context: Context, bytes: ByteArray, name: String, mimeType: String): Uri {
         val resolver = context.contentResolver
