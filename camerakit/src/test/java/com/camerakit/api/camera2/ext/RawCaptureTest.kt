@@ -24,27 +24,21 @@ class RawCaptureTest {
 
     @Test
     fun takesRawOnlyWhenTheStreamAndTheLensBothSupportIt() {
-        assertTrue(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = true))
-        assertFalse(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = false))
-        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = true))
-        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = false))
+        assertTrue(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = true, onMainLens = true))
+        assertFalse(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = false, onMainLens = true))
+        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = true, onMainLens = true))
+        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = false, onMainLens = true))
     }
 
     @Test
     fun anUnreadLensLeavesTheDecisionToTheStream() {
-        assertTrue(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = null))
-        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = null))
+        assertTrue(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = null, onMainLens = true))
+        assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = null, onMainLens = true))
     }
 
     @Test
-    fun aDngIsDescribedByTheLensThatTookItWhenThatIsAnotherCamera() {
-        assertEquals("3", RawCapture.physicalIdForDng(activePhysicalId = "3", openCameraId = "0"))
-    }
-
-    @Test
-    fun aDngIsDescribedByTheCameraItselfWhenNoOtherLensIsInvolved() {
-        assertEquals(null, RawCapture.physicalIdForDng(activePhysicalId = null, openCameraId = "0"))
-        assertEquals(null, RawCapture.physicalIdForDng(activePhysicalId = "", openCameraId = "0"))
-        assertEquals(null, RawCapture.physicalIdForDng(activePhysicalId = "0", openCameraId = "0"))
+    fun aLensThatIsNotTheMainOneTakesAJpegEvenWhenItListsRaw() {
+        assertFalse(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = true, onMainLens = false))
+        assertFalse(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = null, onMainLens = false))
     }
 }
