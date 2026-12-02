@@ -1,9 +1,7 @@
 package com.camerakit.api.camera2.ext
 
-import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.util.zip.CRC32
-import javax.imageio.ImageIO
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -37,11 +35,9 @@ class PngExifTest {
     }
 
     private fun png(width: Int = 16, height: Int = 12): ByteArray {
-        val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
-        for (y in 0 until height) for (x in 0 until width) image.setRGB(x, y, (0xFF shl 24) or (x * 15 shl 16) or (y * 20 shl 8) or 0x40)
-        val out = ByteArrayOutputStream()
-        check(ImageIO.write(image, "png", out))
-        return out.toByteArray()
+        val argb = IntArray(width * height)
+        for (y in 0 until height) for (x in 0 until width) argb[y * width + x] = (0xFF shl 24) or (x * 15 shl 16) or (y * 20 shl 8) or 0x40
+        return TestPng.write(width, height, argb)
     }
 
     private val exif = byteArrayOf(0x4D, 0x4D, 0x00, 0x2A, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0)
@@ -72,8 +68,8 @@ class PngExifTest {
     fun thePictureStillDecodesToTheSamePixels() {
         val source = png()
         val result = PngExif.embed(source, source.size, exif)!!
-        val a = ImageIO.read(source.inputStream())
-        val b = ImageIO.read(result.inputStream())
+        val a = TestPng.read(source)
+        val b = TestPng.read(result)
         assertEquals(a.width, b.width)
         assertEquals(a.height, b.height)
         for (y in 0 until a.height) for (x in 0 until a.width) assertEquals(a.getRGB(x, y), b.getRGB(x, y))
@@ -124,7 +120,7 @@ class PngExifTest {
         val big = ByteArray(300_000) { it.toByte() }
         val result = PngExif.embed(source, source.size, big)!!
         assertArrayEquals(big, chunks(result).first { it.type == "eXIf" }.data)
-        assertNotNull(ImageIO.read(result.inputStream()))
+        assertNotNull(TestPng.read(result))
     }
 
     private fun chunkBytes(type: String, data: ByteArray): ByteArray {

@@ -1,9 +1,7 @@
 package com.camerakit.api.camera2.ext
 
-import java.io.ByteArrayInputStream
 import java.util.zip.CRC32
 import java.util.zip.Inflater
-import javax.imageio.ImageIO
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,7 +48,7 @@ class PngWriterTest {
         val w = 37; val h = 29
         val src = pixels(w, h, opaque = false)
         val png = PngWriter.write(src, w, h, hasAlpha = true, color = null, exif = null)!!
-        val image = ImageIO.read(ByteArrayInputStream(png))
+        val image = TestPng.read(png)
         assertEquals(w, image.width); assertEquals(h, image.height)
         for (y in 0 until h) for (x in 0 until w) {
             val i = (y * w + x) * 4
@@ -67,7 +65,7 @@ class PngWriterTest {
         val png = PngWriter.write(src, w, h, hasAlpha = false, color = null, exif = null)!!
         val header = chunks(png).first { it.type == "IHDR" }.data
         assertEquals(2, header[9].toInt())
-        val image = ImageIO.read(ByteArrayInputStream(png))
+        val image = TestPng.read(png)
         for (y in 0 until h) for (x in 0 until w) {
             val i = (y * w + x) * 4
             val rgb = ((src[i].toInt() and 0xFF) shl 16) or ((src[i + 1].toInt() and 0xFF) shl 8) or (src[i + 2].toInt() and 0xFF)
@@ -128,7 +126,7 @@ class PngWriterTest {
         val w = 20001; val h = 3
         val src = pixels(w, h)
         val png = PngWriter.write(src, w, h, hasAlpha = true, color = null, exif = null)!!
-        val image = ImageIO.read(ByteArrayInputStream(png))
+        val image = TestPng.read(png)
         assertEquals(w, image.width)
         val i = ((h - 1) * w + w - 1) * 4
         assertEquals(src[i].toInt() and 0xFF, (image.getRGB(w - 1, h - 1) shr 16) and 0xFF)
@@ -144,7 +142,7 @@ class PngWriterTest {
         assertTrue(list.indexOfFirst { it.type == "eXIf" } < list.indexOfFirst { it.type == "IDAT" })
         assertEquals("IHDR", list.first().type)
         assertEquals("IEND", list.last().type)
-        assertNotNull(ImageIO.read(ByteArrayInputStream(png)))
+        assertNotNull(TestPng.read(png))
     }
 
     @Test
