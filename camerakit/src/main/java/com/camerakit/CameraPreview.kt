@@ -17,7 +17,6 @@ import com.camerakit.api.CameraNotReadyException
 import com.camerakit.api.ManagedCameraApi
 import com.camerakit.api.camera1.Camera1
 import com.camerakit.api.camera2.Camera2
-import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
@@ -81,7 +80,6 @@ class CameraPreview : FrameLayout, CameraEvents {
     var imageMegaPixels: Float = 2f
 
     private var cameraFacing: CameraFacing = CameraFacing.BACK
-    private var selectedExtension: CameraExtension? = null
     private var surfaceTexture: CameraSurfaceTexture? = null
     private var attributes: CameraAttributes? = null
 
@@ -90,7 +88,7 @@ class CameraPreview : FrameLayout, CameraEvents {
     @Volatile
     private var zoomStopsOverride: FloatArray? = null
 
-    // What is known per lens as it changes after the camera opened (calibration, extension probing, photo size);
+    // What is known per lens as it changes after the camera opened (calibration, photo size);
     // replaces the list in [attributes] until the camera opens again.
     @Volatile
     private var lensInfoOverride: List<LensInfo>? = null
@@ -235,11 +233,6 @@ class CameraPreview : FrameLayout, CameraEvents {
         return attributes?.flashes
     }
 
-    /** Extensions (HDR, Night, ...) the open camera supports. Empty before it has opened or when it has none. */
-    fun getSupportedExtensions(): Array<CameraExtension> {
-        return attributes?.extensions ?: emptyArray<CameraExtension>()
-    }
-
     fun setExposureCompensation(index: Int) {
         cameraApi.setExposureCompensation(index)
     }
@@ -261,24 +254,6 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     /** What the open camera knows about the lens behind each zoom stop, in the order of [getZoomStops]; empty when unknown. */
     fun getLensInfo(): List<LensInfo> = lensInfoOverride ?: attributes?.lenses ?: emptyList()
-
-    fun getExtension(): CameraExtension? {
-        return selectedExtension
-    }
-
-    /**
-     * Selects the extension photos are taken with, or null for the regular session. It is a request: a camera that
-     * does not support the extension keeps using the regular session. A running preview is restarted to apply it.
-     */
-    fun setExtension(extension: CameraExtension?) {
-        if (selectedExtension == extension) return
-        selectedExtension = extension
-        cameraApi.setExtension(extension)
-        if (lifecycleState == LifecycleState.RESUMED && cameraState == CameraState.PREVIEW_STARTED) {
-            pause()
-            resume()
-        }
-    }
 
     interface PhotoCallback {
         /** The photo's JPEG, or null when the shot failed. */

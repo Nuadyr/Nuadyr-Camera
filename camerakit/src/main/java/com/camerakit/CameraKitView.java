@@ -16,7 +16,6 @@ import android.util.AttributeSet;
 import android.util.Log;
 import android.view.ViewGroup;
 
-import com.camerakit.type.CameraExtension;
 import com.camerakit.type.CameraFacing;
 import com.camerakit.type.CameraFlash;
 import com.camerakit.type.CameraSize;
@@ -109,7 +108,7 @@ public class CameraKitView extends GestureLayout {
         }
 
         /**
-         * What is known per lens changed (a calibration, the extension probing or a photo size decided something);
+         * What is known per lens changed (a calibration or a photo size decided something);
          * read it again with {@link CameraKitView#getLensInfo()}.
          */
         default void onLensInfoChanged() {
@@ -933,9 +932,9 @@ public class CameraKitView extends GestureLayout {
 
     /**
      * @return what the open camera knows about the lens behind each zoom stop, in the order of
-     * {@link #getZoomStops()}: its own optical stabilisation and flash, closest focus, field of view, photo size, the
-     * ratio it switches down at, and which extensions really run on it. Empty before the camera has opened and for a
-     * camera that does not report it. Some of it is only final once the first-launch calibration is over
+     * {@link #getZoomStops()}: its own optical stabilisation and flash, closest focus, field of view, photo size and
+     * the ratio it switches down at. Empty before the camera has opened and for a camera that does not report it.
+     * Some of it is only final once the first-launch calibration is over
      * ({@link CameraListener#onLensInfoChanged()}).
      */
     @NonNull
@@ -956,32 +955,6 @@ public class CameraKitView extends GestureLayout {
     /** @return EV per index step; 0 when exposure compensation is unsupported */
     public float getExposureCompensationStep() {
         return mCameraPreview.getExposureCompensationStep();
-    }
-
-    /**
-     * Get the camera extensions (Auto, HDR, Night, ...) the open camera supports. Camera2 only.
-     * @return the supported extensions; empty before the camera has opened or when it has none
-     */
-    @NonNull
-    public CameraExtension[] getSupportedExtensions() {
-        return mCameraPreview.getSupportedExtensions();
-    }
-
-    /**
-     * Select the extension photos are taken with, or null for the regular session. The preview restarts to apply
-     * it. A camera that does not support the extension keeps using the regular session.
-     * @param extension one of {@link #getSupportedExtensions()}, or null
-     */
-    public void setExtension(@Nullable CameraExtension extension) {
-        mCameraPreview.setExtension(extension);
-    }
-
-    /**
-     * @return the extension requested with {@link #setExtension(CameraExtension)}, or null
-     */
-    @Nullable
-    public CameraExtension getExtension() {
-        return mCameraPreview.getExtension();
     }
 
     /**

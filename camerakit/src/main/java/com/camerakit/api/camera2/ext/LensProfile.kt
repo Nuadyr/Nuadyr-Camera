@@ -1,6 +1,5 @@
 package com.camerakit.api.camera2.ext
 
-import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraSize
 import com.camerakit.type.LensInfo
 
@@ -48,7 +47,6 @@ object LensInfoBuilder {
      * @param stabilisationFromLens whether a lens's own optical stabilisation counts when the camera that is open does
      *     not list it; the same switch the capture requests use
      * @param photoSize the JPEG size taken on a lens (by its profile), null when the size is not decided yet
-     * @param extensionStatus per stop index, the extensions that were tried there
      */
     fun build(
             stops: ZoomStops,
@@ -57,8 +55,7 @@ object LensInfoBuilder {
             logicalFlash: Boolean,
             logicalStabilisation: Boolean,
             stabilisationFromLens: Boolean,
-            photoSize: (LensProfile?) -> CameraSize?,
-            extensionStatus: (stopIndex: Int) -> Map<CameraExtension, Boolean>
+            photoSize: (LensProfile?) -> CameraSize?
     ): List<LensInfo> {
         val lenses: List<LensProfile?> = stops.ratios.indices.map { index ->
             val id = stops.physicalIds.getOrNull(index)
@@ -78,8 +75,7 @@ object LensInfoBuilder {
                     flash = flashByLens[index],
                     closestFocusMetres = lens?.closestFocusMetres,
                     photoSize = photoSize(lens),
-                    switchDownRatio = if (index == 0) null else stops.downRatios.getOrNull(index),
-                    extensions = extensionStatus(index))
+                    switchDownRatio = if (index == 0) null else stops.downRatios.getOrNull(index))
         }
     }
 

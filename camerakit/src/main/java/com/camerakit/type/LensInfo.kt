@@ -16,8 +16,6 @@ package com.camerakit.type
  * @param photoSize the JPEG size taken on this lens, null until the app has asked for a photo size
  * @param switchDownRatio the zoom ratio at which the camera moves from this lens back to the next wider one when the
  *     ratio falls; null when it was not measured. Never above [zoomRatio]; below it when the camera has hysteresis.
- * @param extensions per extension, whether a session with it really starts on this lens. An extension that is not in
- *     the map has not been tried (yet), see [supportsExtension].
  */
 data class LensInfo(
         val zoomRatio: Float,
@@ -29,15 +27,8 @@ data class LensInfo(
         val flash: Boolean = false,
         val closestFocusMetres: Float? = null,
         val photoSize: CameraSize? = null,
-        val switchDownRatio: Float? = null,
-        val extensions: Map<CameraExtension, Boolean> = emptyMap()
+        val switchDownRatio: Float? = null
 ) {
-
-    /**
-     * False only for an extension that was tried on this lens and fell back to the regular session (or failed to
-     * start). An extension that was never tried counts as working, so nothing is hidden on a guess.
-     */
-    fun supportsExtension(extension: CameraExtension): Boolean = extensions[extension] != false
 
     /** The field of view of a frame with [aspectRatio] (width over height), null when the sensor or focal length is unknown. */
     @JvmOverloads

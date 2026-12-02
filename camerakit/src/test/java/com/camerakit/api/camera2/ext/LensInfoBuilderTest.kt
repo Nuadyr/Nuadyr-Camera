@@ -1,6 +1,5 @@
 package com.camerakit.api.camera2.ext
 
-import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,8 +39,7 @@ class LensInfoBuilderTest {
             logicalFlash = logicalFlash,
             logicalStabilisation = logicalOis,
             stabilisationFromLens = fromLens,
-            photoSize = { lens -> lens?.let { LensPhotoSize.pick(listOf(CameraSize(4000, 3000), CameraSize(3264, 2448)), CameraSize(4000, 3000), it.binned) } },
-            extensionStatus = { index -> if (index == 1) mapOf(CameraExtension.NIGHT to true) else emptyMap() })
+            photoSize = { lens -> lens?.let { LensPhotoSize.pick(listOf(CameraSize(4000, 3000), CameraSize(3264, 2448)), CameraSize(4000, 3000), it.binned) } })
 
     @Test
     fun everyStopCarriesItsOwnLensFacts() {
@@ -133,15 +131,6 @@ class LensInfoBuilderTest {
         assertTrue(main.longSideDegrees > tele.longSideDegrees)
         // The telephoto frame is 5/14 of the main frame's width.
         assertEquals(5f / 14f, main.frameFractionOf(tele), 0.01f)
-    }
-
-    @Test
-    fun extensionOutcomesAreAttachedToTheirStop() {
-        val lenses = build()
-
-        assertEquals(mapOf(CameraExtension.NIGHT to true), lenses[1].extensions)
-        assertTrue(lenses[0].extensions.isEmpty())
-        assertTrue(lenses[0].supportsExtension(CameraExtension.NIGHT))
     }
 
     @Test

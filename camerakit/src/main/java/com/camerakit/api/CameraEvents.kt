@@ -22,7 +22,7 @@ interface CameraEvents {
     fun onCalibrationChanged(active: Boolean) {}
 
     /**
-     * What is known per lens changed (a calibration, an extension probe or a photo size decided something). Camera2
+     * What is known per lens changed (a calibration or a photo size decided something). Camera2
      * only; the first value comes with [CameraAttributes.lenses].
      */
     fun onLensInfoChanged(lenses: List<LensInfo>) {}

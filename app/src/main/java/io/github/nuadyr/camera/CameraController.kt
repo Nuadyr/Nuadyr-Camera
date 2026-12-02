@@ -18,7 +18,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.camerakit.CameraKit
 import com.camerakit.CameraKitView
-import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.LensInfo
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -111,17 +110,6 @@ class CameraController(private val context: Context) {
     var focused by mutableStateOf(false)
         private set
 
-    /**
-     * Camera extensions (Auto, HDR, Night, ...) the active camera supports. Empty when it has none, in which case
-     * photos use the regular session. Re-read whenever a camera opens, so it changes with [flip].
-     */
-    var extensions by mutableStateOf<List<CameraExtension>>(emptyList())
-        private set
-
-    /** The extension requested with [selectExtension]; null is the regular session. See [extensions] for what applies. */
-    var selectedExtension by mutableStateOf<CameraExtension?>(null)
-        private set
-
     /** Exposure compensation as an index; the EV shown to the user is [evValue]. Reset to 0 when the camera flips. */
     var evIndex by mutableIntStateOf(0)
         private set
@@ -153,7 +141,7 @@ class CameraController(private val context: Context) {
 
     /**
      * What the camera knows about the lens behind each of [zoomStops], in the same order (its own flash, closest focus,
-     * field of view, which extensions run on it, ...). Empty until the camera reports it. Some of it only becomes final
+     * field of view, ...). Empty until the camera reports it. Some of it only becomes final
      * once the first-launch calibration is over, so it is read again when the camera says it changed.
      */
     var lensInfo by mutableStateOf<List<LensInfo>>(emptyList())
@@ -178,14 +166,6 @@ class CameraController(private val context: Context) {
 
     var closerLensStop by mutableStateOf<Float?>(null)
         private set
-
-    /**
-     * The extensions that really run on the lens in use. [extensions] lists what the camera supports; an extension that
-     * was tried on this lens and fell back to the regular session is left out here, so a chip row built on this never
-     * offers a choice that would do nothing.
-     */
-    val extensionChoices: List<CameraExtension>
-        get() = currentLens?.let { lens -> extensions.filter { lens.supportsExtension(it) } } ?: extensions
 
     /** False for cameras with one lens, so the stop selector is hidden and pinching does nothing. */
     val zoomAvailable: Boolean get() = zoomStops.size > 1
@@ -218,7 +198,6 @@ class CameraController(private val context: Context) {
             }
             override fun onClosed() {
                 flashAvailable = false
-                extensions = emptyList()
                 this@CameraController.lensInfo = emptyList()
                 subjectTooClose = false
                 closerLensStop = null
@@ -259,17 +238,6 @@ class CameraController(private val context: Context) {
         }
     }
 
-    /**
-     * Takes photos with [extension], or with the regular session for null. It is a request: a camera that does not
-     * support it keeps using the regular session. Extension captures (Night especially) can take several seconds.
-     */
-    fun selectExtension(extension: CameraExtension?) {
-        // A request made during the lens calibration is kept: the camera runs the regular session until the
-        // calibration is done, then switches to the extension.
-        selectedExtension = extension
-        view.setExtension(extension)
-    }
-
     fun setExposure(index: Int) {
         val clamped = index.coerceIn(evMin, evMax)
         if (clamped == evIndex) return
@@ -286,14 +254,6 @@ class CameraController(private val context: Context) {
         // The hint belongs to the lens it was measured on; the camera reports again if it still applies.
         subjectTooClose = false
         closerLensStop = null
-        dropExtensionThatFallsBack()
-    }
-
-    /** An extension that does not run on the lens in use would silently use the regular session: show that instead. */
-    private fun dropExtensionThatFallsBack() {
-        val extension = selectedExtension ?: return
-        val lens = currentLens ?: return
-        if (!lens.supportsExtension(extension)) selectExtension(null)
     }
 
     /** Moves one stop longer (+1) or wider (-1). Returns false at the end of the range, where nothing moved. */
@@ -376,14 +336,12 @@ class CameraController(private val context: Context) {
         evIndex = evIndex.coerceIn(evMin, evMax)
         view.setExposureCompensation(evIndex)
         refreshZoomStops()
-        extensions = view.supportedExtensions.toList()
         refreshLensInfo()
     }
 
-    /** Re-reads what the camera knows per lens, and drops an extension the lens in use would not really run. */
+    /** Re-reads what the camera knows per lens. */
     private fun refreshLensInfo() {
         lensInfo = view.lensInfo
-        dropExtensionThatFallsBack()
     }
 
     /** Re-reads the lens stops; also runs when the telephoto stop is corrected (3.4x becomes 3.5x) after opening. */

@@ -9,7 +9,6 @@ import com.camerakit.api.CameraHandler
 import com.camerakit.api.camera1.ext.getFlashes
 import com.camerakit.api.camera1.ext.getPhotoSizes
 import com.camerakit.api.camera1.ext.getPreviewSizes
-import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
@@ -135,11 +134,6 @@ class Camera1(eventsDelegate: CameraEvents) :
     override fun setZoomStop(ratio: Float) {
     }
 
-    // Camera1 has no extension sessions; the regular session is always used.
-    @Synchronized
-    override fun setExtension(extension: CameraExtension?) {
-    }
-
     @Synchronized
     override fun setPhotoSize(size: CameraSize) {
         val camera = camera
@@ -185,8 +179,6 @@ class Camera1(eventsDelegate: CameraEvents) :
         override val photoSizes: Array<CameraSize> = cameraParameters.getPhotoSizes()
 
         override val flashes: Array<CameraFlash> = cameraParameters.getFlashes()
-
-        override val extensions: Array<CameraExtension> = emptyArray()
 
         override val exposureCompensationRange: IntRange =
                 cameraParameters.minExposureCompensation..cameraParameters.maxExposureCompensation

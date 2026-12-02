@@ -37,8 +37,7 @@ object LowLightAssist {
     fun shouldAssist(enabled: Boolean = ENABLED,
                      veryLowLight: Boolean,
                      flashOn: Boolean,
-                     extensionActive: Boolean,
                      rearCamera: Boolean): Boolean {
-        return enabled && veryLowLight && !flashOn && !extensionActive && rearCamera
+        return enabled && veryLowLight && !flashOn && rearCamera
     }
 }

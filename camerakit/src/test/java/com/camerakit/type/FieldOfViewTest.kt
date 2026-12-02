@@ -66,16 +66,10 @@ class FieldOfViewTest {
     }
 
     @Test
-    fun lensInfoGivesItsOwnFieldOfViewAndTreatsUntriedExtensionsAsWorking() {
-        val lens = LensInfo(
-                zoomRatio = 3.5f, focalLengthMm = 9f, sensorWidthMm = 6.4f, sensorHeightMm = 4.8f,
-                extensions = mapOf(CameraExtension.NIGHT to false, CameraExtension.HDR to true))
+    fun lensInfoGivesItsOwnFieldOfView() {
+        val lens = LensInfo(zoomRatio = 3.5f, focalLengthMm = 9f, sensorWidthMm = 6.4f, sensorHeightMm = 4.8f)
 
         assertNotNull(lens.fieldOfView())
-        assertTrue(lens.supportsExtension(CameraExtension.HDR))
-        assertTrue(!lens.supportsExtension(CameraExtension.NIGHT))
-        // Never tried: counts as working, so nothing is hidden on a guess.
-        assertTrue(lens.supportsExtension(CameraExtension.BOKEH))
     }
 
     @Test

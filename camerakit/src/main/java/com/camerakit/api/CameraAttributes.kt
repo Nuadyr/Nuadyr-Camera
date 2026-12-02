@@ -1,6 +1,5 @@
 package com.camerakit.api
 
-import com.camerakit.type.CameraExtension
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
@@ -13,12 +12,6 @@ interface CameraAttributes {
     val previewSizes: Array<CameraSize>
     val photoSizes: Array<CameraSize>
     val flashes: Array<CameraFlash>
-
-    /**
-     * Camera extensions (Auto, HDR, Night, ...) this camera can run a photo session with. Empty when there are
-     * none, and always empty for Camera1; the regular session is used in that case.
-     */
-    val extensions: Array<CameraExtension>
 
     /** Exposure compensation indices the camera accepts; 0..0 when it has none. */
     val exposureCompensationRange: IntRange
@@ -34,9 +27,9 @@ interface CameraAttributes {
 
     /**
      * What the camera knows about the lens behind each zoom stop, in the order of [zoomStops]: its own optical
-     * stabilisation and flash, closest focus, field of view, photo size, the ratio it switches down at, and which
-     * extensions really run on it. Empty for Camera1. Some of it is only known once the first-launch calibration is
-     * done and is then announced through [CameraEvents.onLensInfoChanged].
+     * stabilisation and flash, closest focus, field of view, photo size and the ratio it switches down at. Empty for
+     * Camera1. Some of it is only known once the first-launch calibration is done and is then announced through
+     * [CameraEvents.onLensInfoChanged].
      */
     val lenses: List<LensInfo>
         get() = emptyList()

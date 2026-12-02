@@ -10,8 +10,8 @@ private const val LOG_TAG = "PngEncoder"
 
 /**
  * Turns the camera's JPEG into a lossless PNG. It works on the bytes of any shot, so it does not matter which lens took
- * the photo, whether that lens can deliver RAW, or whether the shot came from the regular session, an extension or the
- * low light assist: every one of them ends as the same JPEG bytes.
+ * the photo, whether that lens can deliver RAW, or whether the shot came from a single still or the low light
+ * assist: every one of them ends as the same JPEG bytes.
  *
  * The PNG holds exactly the pixels the JPEG decodes to, so the PNG step itself loses nothing. It cannot bring back
  * detail the JPEG already dropped, and it is much larger than the JPEG. Slow (a decode and a compression of the whole
