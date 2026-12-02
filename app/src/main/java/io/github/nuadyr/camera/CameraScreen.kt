@@ -243,8 +243,7 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                         notice = Notice(failedText)
                     } else {
                         // Saved in the background, so the shutter is free again as soon as the camera has the shot.
-                        // The photo is acknowledged at once; the result replaces this when the save ends, which for a
-                        // RAW shot (converted to a PNG) takes a few seconds.
+                        // The photo is acknowledged at once; the result replaces this when the save ends.
                         notice = Notice(savingText, SAVING_NOTICE_MILLIS)
                         controller.saveInBackground(shot, controller.shotStamp) { saved ->
                             // Called on the save thread; the notice is UI state, so it is set on the main thread.

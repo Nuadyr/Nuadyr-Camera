@@ -41,7 +41,6 @@ private const val MAIN_ZOOM = 1f
 private const val CAPTURE_TIMEOUT_MILLIS = 20_000L
 
 /** The id of no shot: shot ids count up from 1. */
-private const val NO_SHOT = 0L
 
 /**
  * Owns the [CameraKitView] and the camera state the UI needs (flash availability and mode).
@@ -57,15 +56,12 @@ class CameraController(private val context: Context) {
 
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // One photo is turned into a PNG and written at a time: each decode holds a whole frame in memory.
+    // One photo is processed and written at a time: each decode holds a whole frame in memory.
     private val saveLock = Mutex()
 
-    // The shot being waited for, and its id: a RAW shot ends with its DNG on a camera thread, a JPEG shot with its JPEG.
+    // The shot being waited for; it ends with the camera's JPEG.
     @Volatile
     private var awaitedShot: CancellableContinuation<Shot?>? = null
-
-    @Volatile
-    private var awaitedShotId = NO_SHOT
 
     /** True only while the active camera reports flash hardware. Hidden in the UI otherwise. */
     var flashAvailable by mutableStateOf(false)
@@ -291,7 +287,7 @@ class CameraController(private val context: Context) {
         suspendCancellableCoroutine<Shot?> { continuation ->
             awaitedShot = continuation
             continuation.invokeOnCancellation { if (awaitedShot === continuation) awaitedShot = null }
-            awaitedShotId = view.captureImage { _, jpeg ->
+            view.captureImage { _, jpeg ->
                 Log.i(LOG_TAG, "Shot timing: the camera delivered its JPEG ${SystemClock.elapsedRealtime() - started} ms after the tap")
                 // A failed shot (null) ends the wait too, whichever kind it was. It resumes its own wait only, so a
                 // late callback of an earlier shot cannot end this one.
@@ -299,14 +295,6 @@ class CameraController(private val context: Context) {
                 if (continuation.isActive) continuation.resume(jpeg?.let { Shot.Jpeg(it) })
             }
         }
-    }
-
-    /** Ends the wait of [capture] when [shotId] is the shot it waits for; anything else (a late shot) is dropped. */
-    private fun finishShot(shotId: Long, shot: Shot?) {
-        val continuation = awaitedShot ?: return
-        if (shotId != awaitedShotId || !continuation.isActive) return
-        awaitedShot = null
-        continuation.resume(shot)
     }
 
     /**

@@ -183,8 +183,7 @@ fun CameraCharacteristics.toLensProfile(physicalId: String): LensProfile {
             hasOpticalStabilisation = supportsOpticalStabilization(),
             hasFlash = hasFlashUnit(),
             minFocusDiopters = getMinimumFocusDiopters(),
-            binned = getBinnedStream(),
-            hasRaw = getRawSizes().isNotEmpty())
+            binned = getBinnedStream())
 }
 
 /** True when the camera can take a manual shutter time and ISO (auto exposure off). */
@@ -194,13 +193,3 @@ fun CameraCharacteristics.supportsManualSensor(): Boolean {
             ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
 }
 
-/** The RAW_SENSOR sizes the camera outputs; empty when it lacks the RAW capability or lists none. */
-@RequiresApi(21)
-fun CameraCharacteristics.getRawSizes(): Array<CameraSize> {
-    val hasRaw = get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-            ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
-    if (!hasRaw) return emptyArray()
-    val sizes = get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(ImageFormat.RAW_SENSOR) ?: return emptyArray()
-    return sizes.map { CameraSize(it.width, it.height) }.toTypedArray()
-}

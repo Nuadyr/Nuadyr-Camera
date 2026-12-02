@@ -218,19 +218,6 @@ public class CameraKitView extends GestureLayout {
     /**
      *
      */
-    public interface RawPhotoListener {
-
-        /**
-         * The DNG of a photo, on a background thread (not the main thread), usually just after its JPEG. {@code shotId}
-         * is the id {@link CameraKitView#captureImage(ImageCallback)} returned for that photo. Only sent by cameras
-         * that offer RAW alongside the preview and the JPEG, and not for every photo.
-         */
-        void onRawPhoto(byte[] dng, long shotId);
-    }
-
-    /**
-     *
-     */
     public interface ImageCallback {
 
         /**
@@ -283,7 +270,6 @@ public class CameraKitView extends GestureLayout {
     private FocusListener mFocusListener;
     private ErrorListener mErrorListener;
     private PermissionsListener mPermissionsListener;
-    private volatile RawPhotoListener mRawPhotoListener;
 
     private static CameraFacing cameraFacing;
     private static CameraFlash cameraFlash;
@@ -404,14 +390,6 @@ public class CameraKitView extends GestureLayout {
                         }
                     }
                 });
-            }
-
-            @Override
-            public void onRawPhoto(final byte[] dng, final long shotId) {
-                RawPhotoListener listener = mRawPhotoListener;
-                if (listener != null) {
-                    listener.onRawPhoto(dng, shotId);
-                }
             }
 
             @Override
@@ -613,10 +591,9 @@ public class CameraKitView extends GestureLayout {
 
     /**
      * @param callback
-     * @return the id of the shot, repeated in {@link RawPhotoListener#onRawPhoto(byte[], long)} for its DNG
      */
-    public long captureImage(final ImageCallback callback) {
-        return mCameraPreview.capturePhoto(new CameraPreview.PhotoCallback() {
+    public void captureImage(final ImageCallback callback) {
+        mCameraPreview.capturePhoto(new CameraPreview.PhotoCallback() {
             @Override
             public void onCapture(@Nullable final byte[] jpeg) {
                 post(new Runnable() {
@@ -1122,13 +1099,6 @@ public class CameraKitView extends GestureLayout {
         public void onPinch(CameraKitView view, float ds, float dsx, float dsy) {
         }
 
-    }
-
-    /**
-     * @param rawPhotoListener receives the DNG that comes with each photo, when the camera offers RAW
-     */
-    public void setRawPhotoListener(RawPhotoListener rawPhotoListener) {
-        mRawPhotoListener = rawPhotoListener;
     }
 
     /**

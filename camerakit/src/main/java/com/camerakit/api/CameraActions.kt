@@ -38,12 +38,4 @@ interface CameraActions {
      */
     fun capturePhoto(callback: (jpeg: ByteArray?) -> Unit)
 
-    /**
-     * Tags the next [capturePhoto] with [shotId] and tells it the clockwise [orientationDegrees] the photo must be
-     * turned to be upright, for the RAW (DNG) file that may come with it (see [CameraEvents.onRawPhoto]).
-     * Camera2 only.
-     */
-    fun setNextShot(shotId: Long, orientationDegrees: Int) {}
-
-
 }

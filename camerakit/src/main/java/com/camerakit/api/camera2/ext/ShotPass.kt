@@ -3,7 +3,7 @@ package com.camerakit.api.camera2.ext
 import kotlin.math.exp
 
 /**
- * The pass every shot goes through on its way from the camera's JPEG to the saved PNG. Pure arithmetic on 8-bit RGBA
+ * The pass every shot goes through on its way from the camera's JPEG to the saved JPEG. Pure arithmetic on 8-bit RGBA
  * bytes, so it runs on the JVM in unit tests; the app decodes the photo, hands the pixels in and writes them back.
  *
  * Three stages, always in this order:
@@ -18,7 +18,7 @@ import kotlin.math.exp
  *     levels of spread at 255, 7 at 50) and a pure 0 stays 0. Alpha is not touched.
  *  3. **8-bit 4:2:2 chroma**: each pixel becomes 8-bit Y'CbCr (BT.601, full range), the two chroma values of every
  *     horizontal pair are averaged so chroma has half the horizontal resolution of luma and full vertical resolution,
- *     and the result is converted back to RGB, because a PNG stores RGB. Luma keeps its full resolution.
+ *     and the result is converted back to RGB, because the pass works on RGB pixels. Luma keeps its full resolution.
  *
  * Each stage has its own switch, and [ENABLED] turns the whole pass off.
  */

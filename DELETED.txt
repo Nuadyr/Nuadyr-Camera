@@ -1,3 +1,0 @@
-Delete these files from the project (the steady-hand gate is gone):
-camerakit/src/main/java/com/camerakit/api/camera2/ext/SteadinessGate.kt
-camerakit/src/test/java/com/camerakit/api/camera2/ext/SteadinessGateTest.kt
