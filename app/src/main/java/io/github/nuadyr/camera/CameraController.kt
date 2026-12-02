@@ -50,7 +50,7 @@ private const val NO_SHOT = 0L
 @Stable
 class CameraController(private val context: Context) {
 
-    /** The file name stamp of the shot in progress; its DNG and its PNG are saved under it. */
+    /** The file name stamp of the shot in progress; the file of the shot is saved under it. */
     @Volatile
     var shotStamp: String = PhotoStore.newStamp()
         private set
@@ -312,10 +312,11 @@ class CameraController(private val context: Context) {
     }
 
     /**
-     * Saves a finished shot (a DNG and the PNG made from it, or a JPEG, see [PhotoStore.save]) without holding the
-     * shutter: the next photo can be taken while this one is still being written. [onDone] gets true when the shot was
-     * saved. It lives in the controller's own scope, so leaving the screen does not lose a shot that is still being
-     * written.
+     * Saves a finished shot (the PNG made from a DNG, or a JPEG, see [PhotoStore.save]) without holding the shutter:
+     * the next photo can be taken while this one is still being written. [onDone] gets true when the shot was saved,
+     * and is always called exactly once, on a background thread, even when the save ends in an error (out of memory
+     * included). It lives in the controller's own scope, so leaving the screen does not lose a shot that is still
+     * being written.
      */
     fun saveInBackground(shot: Shot, stamp: String, onDone: (saved: Boolean) -> Unit) {
         saveScope.launch {
@@ -324,6 +325,9 @@ class CameraController(private val context: Context) {
                 true
             } catch (e: Exception) {
                 Log.w(LOG_TAG, "Could not save the photo", e)
+                false
+            } catch (e: OutOfMemoryError) {
+                Log.w(LOG_TAG, "Out of memory while saving the photo", e)
                 false
             }
             onDone(saved)

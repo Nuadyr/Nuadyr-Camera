@@ -32,6 +32,7 @@
     <string name="zoom_stop_fraction">%1$.1f×</string>
     <string name="level_degrees">%1$.1f°</string>
 
+    <string name="photo_saving">Saving…</string>
     <string name="photo_saved">Saved to Pictures/Nuadyr Camera</string>
     <string name="photo_failed">Couldn\'t save the photo</string>
 

@@ -1479,17 +1479,20 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         }
         val orientation = RawCapture.exifOrientation(pendingRawOrientation)
         val shotId = pendingRawShotId
+        val lensCharacteristics = rawLensCharacteristics(result, characteristics)
         val executor = rawExecutor ?: Executors.newSingleThreadExecutor().also { rawExecutor = it }
         executor.execute {
             try {
                 // Sized up front: growing a buffer by doubling would hold several copies of a 25 MB file at once.
                 val stream = ByteArrayOutputStream(image.width * image.height * RAW_BYTES_PER_PIXEL + DNG_HEADER_SLACK_BYTES)
-                val dng = DngCreator(characteristics, result)
                 try {
-                    dng.setOrientation(orientation)
-                    dng.writeImage(stream, image)
-                } finally {
-                    dng.close()
+                    writeDng(stream, lensCharacteristics, result, image, orientation)
+                } catch (e: Exception) {
+                    if (lensCharacteristics === characteristics) throw e
+                    // The lens's own description could not write this frame: describe it as the camera, as before.
+                    Log.w("Camera2", "The DNG could not be written with the lens's own characteristics, using the camera's", e)
+                    stream.reset()
+                    writeDng(stream, characteristics, result, image, orientation)
                 }
                 onRawPhoto(stream.toByteArray(), shotId)
                 // The DNG is the shot: the app takes it from onRawPhoto, so the shot is over and no JPEG is waited for.
@@ -1501,6 +1504,36 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 image.close()
             }
         }
+    }
+
+    /** Writes the frame as a DNG described by [characteristics], with the EXIF [orientation] tag. */
+    private fun writeDng(stream: ByteArrayOutputStream,
+                         characteristics: CameraCharacteristics,
+                         result: TotalCaptureResult,
+                         image: Image,
+                         orientation: Int) {
+        val dng = DngCreator(characteristics, result)
+        try {
+            dng.setOrientation(orientation)
+            dng.writeImage(stream, image)
+        } finally {
+            dng.close()
+        }
+    }
+
+    /**
+     * The characteristics that describe a RAW frame: those of the lens that took it (the one the camera reports as
+     * active for this result) when that is another camera than the one that is open, otherwise [own]. A multi-camera
+     * hands over the frame of whichever lens is active, and the black level, colour layout, colour matrices and sensor
+     * size in the DNG have to be that lens's, see [RawCapture.LENS_OWN_METADATA].
+     */
+    private fun rawLensCharacteristics(result: TotalCaptureResult, own: CameraCharacteristics): CameraCharacteristics {
+        val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+        val id = RawCapture.physicalIdForDng(activeId, openCameraId) ?: return own
+        val lens = runCatching { cameraManager.getCameraCharacteristics(id) }.getOrNull() ?: return own
+        Log.i("Camera2", "The DNG is described by lens $id (sensor orientation ${lens.getSensorOrientation()}, " +
+                "the camera's is ${own.getSensorOrientation()})")
+        return lens
     }
 
     override fun setNextShot(shotId: Long, orientationDegrees: Int) {

@@ -99,6 +99,9 @@ import kotlin.math.roundToInt
 
 private const val NOTICE_MILLIS = 2_500L
 
+/** "Saving" is replaced by the result when the save ends; this only stops it staying up if the save never reports. */
+private const val SAVING_NOTICE_MILLIS = 30_000L
+
 /**
  * Wait between the shutter press and the capture request when no timer runs. A tap or key press moves the phone; the
  * wait lets it settle so the exposure does not start in the dip. The shutter button fires when the finger lifts
@@ -142,8 +145,11 @@ private val LoadingIndicatorStroke = 4.dp
 
 internal val FocusGreen = Color(0xFF34C759)
 
-/** A short message shown over the viewfinder. The id makes the same text show again when repeated. */
-private data class Notice(val text: String, val id: Long = System.nanoTime())
+/**
+ * A short message shown over the viewfinder for [millis]. The id makes the same text show again when repeated, and
+ * lets the timer tell its own notice from a newer one.
+ */
+private data class Notice(val text: String, val millis: Long = NOTICE_MILLIS, val id: Long = System.nanoTime())
 
 @Composable
 fun CameraScreen(shutterKeys: ShutterKeys) {
@@ -200,16 +206,18 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
 
     var notice by remember { mutableStateOf<Notice?>(null) }
 
+    val savingText = stringResource(R.string.photo_saving)
     val savedText = stringResource(R.string.photo_saved)
     val failedText = stringResource(R.string.photo_failed)
 
     CameraLifecycle(controller)
 
+    // Clears a notice after its time, but only that notice: one that arrived meanwhile (a save finishing just as the
+    // timer ends) is never wiped before it has been shown.
     LaunchedEffect(notice) {
-        if (notice != null) {
-            delay(NOTICE_MILLIS)
-            notice = null
-        }
+        val shown = notice ?: return@LaunchedEffect
+        delay(shown.millis)
+        if (notice === shown) notice = null
     }
 
     // While a countdown runs the shutter cancels it; once the capture itself has started it is ignored.
@@ -235,8 +243,12 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                         notice = Notice(failedText)
                     } else {
                         // Saved in the background, so the shutter is free again as soon as the camera has the shot.
+                        // The photo is acknowledged at once; the result replaces this when the save ends, which for a
+                        // RAW shot (converted to a PNG) takes a few seconds.
+                        notice = Notice(savingText, SAVING_NOTICE_MILLIS)
                         controller.saveInBackground(shot, controller.shotStamp) { saved ->
-                            notice = Notice(if (saved) savedText else failedText)
+                            // Called on the save thread; the notice is UI state, so it is set on the main thread.
+                            scope.launch { notice = Notice(if (saved) savedText else failedText) }
                         }
                     }
                 } catch (e: CancellationException) {

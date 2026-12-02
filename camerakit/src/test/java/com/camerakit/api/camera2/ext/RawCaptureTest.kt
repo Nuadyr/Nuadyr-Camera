@@ -35,4 +35,16 @@ class RawCaptureTest {
         assertTrue(RawCapture.useRaw(rawStreamReady = true, lensHasRaw = null))
         assertFalse(RawCapture.useRaw(rawStreamReady = false, lensHasRaw = null))
     }
+
+    @Test
+    fun aDngIsDescribedByTheLensThatTookItWhenThatIsAnotherCamera() {
+        assertEquals("3", RawCapture.physicalIdForDng(activePhysicalId = "3", openCameraId = "0"))
+    }
+
+    @Test
+    fun aDngIsDescribedByTheCameraItselfWhenNoOtherLensIsInvolved() {
+        assertEquals(null, RawCapture.physicalIdForDng(activePhysicalId = null, openCameraId = "0"))
+        assertEquals(null, RawCapture.physicalIdForDng(activePhysicalId = "", openCameraId = "0"))
+        assertEquals(null, RawCapture.physicalIdForDng(activePhysicalId = "0", openCameraId = "0"))
+    }
 }
