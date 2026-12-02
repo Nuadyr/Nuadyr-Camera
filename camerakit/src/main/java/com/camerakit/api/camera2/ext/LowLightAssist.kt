@@ -5,8 +5,8 @@ package com.camerakit.api.camera2.ext
  * tested without a camera.
  *
  * The assist changes WHICH frame of a short burst is kept. It adds no wait of its own: the first frame is fired as
- * soon as the shot reaches the capture step, with no extra wait for autofocus (a dark shot gives up on the lock after
- * the same few frames as any shot) and no wait for the phone to be steady. It never changes what a frame contains:
+ * soon as the shot reaches the capture step, with no wait for autofocus (no shot waits for it) and no wait for the
+ * phone to be steady. It never changes what a frame contains:
  * the capture request, resolution and JPEG quality are the ones a single shot uses, and the saved file is one of the
  * camera's own JPEGs, untouched. In every case that is not a dark rear camera shot without flash, nothing here
  * applies and the capture is the same as it was before the assist existed.

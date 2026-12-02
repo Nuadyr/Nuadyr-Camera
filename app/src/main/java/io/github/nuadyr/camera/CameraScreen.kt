@@ -73,6 +73,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -92,22 +93,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private const val NOTICE_MILLIS = 2_500L
-
-/** "Saving" is replaced by the result when the save ends; this only stops it staying up if the save never reports. */
-private const val SAVING_NOTICE_MILLIS = 30_000L
 
 /**
  * Wait between the shutter press and the capture request when no timer runs. A tap or key press moves the phone; the
  * wait lets it settle so the exposure does not start in the dip. The shutter button fires when the finger lifts
  * (a Compose click is a touch-up), and the volume keys fire when the key is released (see ShutterKeys).
  */
-private const val SHUTTER_SETTLE_MILLIS = 150L
+private const val SHUTTER_SETTLE_MILLIS = 75L
 
 private const val MILLIS_PER_SECOND = 1_000L
 
@@ -206,8 +206,11 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
 
     var notice by remember { mutableStateOf<Notice?>(null) }
 
-    val savingText = stringResource(R.string.photo_saving)
-    val savedText = stringResource(R.string.photo_saved)
+    // The last photo's thumbnail, and how many saves are still running (queued ones included).
+    var shownPhoto by remember { mutableStateOf<LastPhoto?>(null) }
+    var savesInFlight by remember { mutableIntStateOf(0) }
+    var shotCount by remember { mutableIntStateOf(0) }
+
     val failedText = stringResource(R.string.photo_failed)
 
     CameraLifecycle(controller)
@@ -242,12 +245,25 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                     if (shot == null) {
                         notice = Notice(failedText)
                     } else {
-                        // Saved in the background, so the shutter is free again as soon as the camera has the shot.
-                        // The photo is acknowledged at once; the result replaces this when the save ends.
-                        notice = Notice(savingText, SAVING_NOTICE_MILLIS)
-                        controller.saveInBackground(shot, controller.shotStamp) { saved ->
-                            // Called on the save thread; the notice is UI state, so it is set on the main thread.
-                            scope.launch { notice = Notice(if (saved) savedText else failedText) }
+                        // The shutter is free again as soon as the camera has the shot. The photo is acknowledged at once
+                        // by its thumbnail, made from the JPEG in memory; the save (a safety copy first, then the pass
+                        // and MediaStore) goes on in the background and a spinner on the thumbnail shows it is running.
+                        val photo = LastPhoto(id = ++shotCount)
+                        savesInFlight++
+                        controller.saveInBackground(shot, controller.shotStamp) { uri ->
+                            // Called on the save thread; this is UI state, so it is set on the main thread.
+                            scope.launch {
+                                savesInFlight--
+                                photo.uri = uri
+                                if (uri == null) notice = Notice(failedText)
+                            }
+                        }
+                        scope.launch {
+                            val thumbnail = withContext(Dispatchers.Default) { Thumbnail.decode(shot.bytes) }
+                            if (thumbnail != null) {
+                                photo.image = thumbnail.asImageBitmap()
+                                shownPhoto = photo
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
@@ -304,6 +320,18 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
 
         if (secondsLeft != NO_COUNTDOWN) {
             CountdownBadge(seconds = secondsLeft, modifier = Modifier.align(Alignment.Center))
+        }
+
+        shownPhoto?.let { photo ->
+            LastPhotoThumbnail(
+                photo = photo,
+                saving = savesInFlight,
+                onOpen = { photo.uri?.let { openInGallery(context, it) } },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(16.dp),
+            )
         }
 
         notice?.let {

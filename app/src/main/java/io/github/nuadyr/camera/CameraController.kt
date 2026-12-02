@@ -1,6 +1,7 @@
 package io.github.nuadyr.camera
 
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellableContinuation
@@ -58,6 +59,17 @@ class CameraController(private val context: Context) {
 
     // One photo is processed and written at a time: each decode holds a whole frame in memory.
     private val saveLock = Mutex()
+
+    init {
+        // Shots an earlier run did not finish publishing (the app was killed meanwhile) are saved now, once per process.
+        val appContext = context.applicationContext
+        saveScope.launch {
+            PendingShots.recoverOnce(appContext) { stamp, bytes ->
+                saveLock.withLock { PhotoStore.save(appContext, Shot.Jpeg(bytes), stamp) }
+                true
+            }
+        }
+    }
 
     // The shot being waited for; it ends with the camera's JPEG.
     @Volatile
@@ -299,21 +311,25 @@ class CameraController(private val context: Context) {
 
     /**
      * Saves a finished shot (a JPEG, see [PhotoStore.save]) without holding the shutter: the next photo can be taken
-     * while this one is still being written. [onDone] gets true when the shot was saved, and is always called exactly
-     * once, on a background thread, even when the save ends in an error (out of memory included). It lives in the
-     * controller's own scope, so leaving the screen does not lose a shot that is still being written.
+     * while this one is still being written. The camera's JPEG is first copied to the app's private storage (see
+     * [PendingShots]), so the shot survives the app being killed while it is processed; the copy is deleted once the
+     * photo is published, and kept (to be saved at the next launch) when the save fails. [onDone] gets the Uri of the
+     * saved photo, or null when the save failed, and is always called exactly once, on a background thread, even when
+     * the save ends in an error (out of memory included). It lives in the controller's own scope, so leaving the
+     * screen does not lose a shot that is still being written.
      */
-    fun saveInBackground(shot: Shot, stamp: String, onDone: (saved: Boolean) -> Unit) {
+    fun saveInBackground(shot: Shot, stamp: String, onDone: (saved: Uri?) -> Unit) {
         saveScope.launch {
+            // Not behind the lock: a shot waiting for its turn is already safe.
+            val kept = PendingShots.keep(context, stamp, shot)
             val saved = try {
-                saveLock.withLock { PhotoStore.save(context, shot, stamp) }
-                true
+                saveLock.withLock { PhotoStore.save(context, shot, stamp) }.also { PendingShots.discard(kept) }
             } catch (e: Exception) {
-                Log.w(LOG_TAG, "Could not save the photo", e)
-                false
+                Log.w(LOG_TAG, "Could not save the photo; its copy is kept for the next launch", e)
+                null
             } catch (e: OutOfMemoryError) {
-                Log.w(LOG_TAG, "Out of memory while saving the photo", e)
-                false
+                Log.w(LOG_TAG, "Out of memory while saving the photo; its copy is kept for the next launch", e)
+                null
             }
             onDone(saved)
         }
