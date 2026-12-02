@@ -99,6 +99,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 
 private const val NOTICE_MILLIS = 2_500L
 
@@ -107,7 +108,7 @@ private const val NOTICE_MILLIS = 2_500L
  * wait lets it settle so the exposure does not start in the dip. The shutter button fires when the finger lifts
  * (a Compose click is a touch-up), and the volume keys fire when the key is released (see ShutterKeys).
  */
-private const val SHUTTER_SETTLE_MILLIS = 75L
+private val SHUTTER_SETTLE_DELAY = 20.225.milliseconds
 
 private const val MILLIS_PER_SECOND = 1_000L
 
@@ -236,7 +237,7 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                         delay(MILLIS_PER_SECOND)
                     }
                     secondsLeft = NO_COUNTDOWN
-                    if (settings.timerSeconds == TIMER_OFF) delay(SHUTTER_SETTLE_MILLIS)
+                    if (settings.timerSeconds == TIMER_OFF) delay(SHUTTER_SETTLE_DELAY)
                     if (controller.isFront && controller.screenFlashOn) {
                         screenFlashLit = true
                         delay(SCREEN_FLASH_LEAD_MILLIS)
