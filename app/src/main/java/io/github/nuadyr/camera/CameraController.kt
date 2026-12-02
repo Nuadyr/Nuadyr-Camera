@@ -177,8 +177,7 @@ class CameraController(private val context: Context) {
         setImageMegaPixels(IMAGE_MEGAPIXELS)
         // CameraKitView keeps the last flash mode in a static field, so start from a known state.
         setFlash(CameraKit.FLASH_OFF)
-        // A lens that supports RAW delivers its shot as a DNG, on a camera thread, and no JPEG follows it.
-        setRawPhotoListener { dng, shotId -> finishShot(shotId, Shot.Raw(dng)) }
+        // The camera's JPEG is delivered on a camera thread.
         setCameraListener(object : CameraKitView.CameraListener {
             override fun onOpened() = refreshCameraSupport()
             override fun onZoomStopsChanged() = refreshZoomStops()
@@ -282,9 +281,8 @@ class CameraController(private val context: Context) {
     }
 
     /**
-     * Takes a picture and returns it as the lens delivered it: a [Shot.Raw] from a lens that supports RAW, otherwise a
-     * [Shot.Jpeg]. Null if the camera reported that the shot failed (at once) or never delivered one (after
-     * [CAPTURE_TIMEOUT_MILLIS]).
+     * Takes a picture and returns it as the camera's JPEG. Null if the camera reported that the shot failed (at once)
+     * or never delivered one (after [CAPTURE_TIMEOUT_MILLIS]).
      */
     suspend fun capture(): Shot? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
         val stamp = PhotoStore.newStamp()
@@ -312,11 +310,10 @@ class CameraController(private val context: Context) {
     }
 
     /**
-     * Saves a finished shot (the PNG made from a DNG, or a JPEG, see [PhotoStore.save]) without holding the shutter:
-     * the next photo can be taken while this one is still being written. [onDone] gets true when the shot was saved,
-     * and is always called exactly once, on a background thread, even when the save ends in an error (out of memory
-     * included). It lives in the controller's own scope, so leaving the screen does not lose a shot that is still
-     * being written.
+     * Saves a finished shot (a JPEG, see [PhotoStore.save]) without holding the shutter: the next photo can be taken
+     * while this one is still being written. [onDone] gets true when the shot was saved, and is always called exactly
+     * once, on a background thread, even when the save ends in an error (out of memory included). It lives in the
+     * controller's own scope, so leaving the screen does not lose a shot that is still being written.
      */
     fun saveInBackground(shot: Shot, stamp: String, onDone: (saved: Boolean) -> Unit) {
         saveScope.launch {
