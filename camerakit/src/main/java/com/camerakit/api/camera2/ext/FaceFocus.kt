@@ -19,6 +19,13 @@ object FaceFocus {
     /** The app is only told about a face that moved by more than this share of the frame. */
     const val REPORT_MOVE_FRACTION = 0.01f
 
+    /**
+     * A face may take over autofocus only when its centre is within this radius of the resting focus point.
+     * The radius is measured as a share of the preview's shorter dimension, so it behaves consistently in portrait
+     * and landscape. The resting point is the centre of the viewfinder (0.5, 0.5).
+     */
+    const val START_POINT_RADIUS_FRACTION = 0.18f
+
     private const val NO_ZOOM = 1f
 
     /** One face the camera found: its bounds (active array pixels) and its score. */
@@ -68,6 +75,25 @@ object FaceFocus {
         val bottom = (face.bottom - visible.top) / visible.height
         if (right <= 0f || left >= 1f || bottom <= 0f || top >= 1f) return null
         return FaceBox(left.coerceIn(0f, 1f), top.coerceIn(0f, 1f), right.coerceIn(0f, 1f), bottom.coerceIn(0f, 1f))
+    }
+
+    /**
+     * Whether the centre of a preview-normalized [face] is close enough to the original centred focus point.
+     * [aspect] is preview width / height. Distance is measured in units of the preview's shorter dimension, so the
+     * same radius is used on tall and wide previews.
+     */
+    fun isNearStartPoint(
+        face: FaceBox,
+        aspect: Float,
+        radiusFraction: Float = START_POINT_RADIUS_FRACTION,
+    ): Boolean {
+        if (face.width <= 0f || face.height <= 0f || radiusFraction < 0f) return false
+        val safeAspect = aspect.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val scaleX = max(1f, safeAspect)
+        val scaleY = max(1f, 1f / safeAspect)
+        val dx = ((face.left + face.right) / 2f - 0.5f) * scaleX
+        val dy = ((face.top + face.bottom) / 2f - 0.5f) * scaleY
+        return dx * dx + dy * dy <= radiusFraction * radiusFraction
     }
 
     /**

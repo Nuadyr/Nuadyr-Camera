@@ -142,7 +142,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // The region is the face (active array pixels) the preview request currently asks autofocus to use, and the
     // reported face is the one (as a share of the frame) the app was last told about.
     private var faceDetectMode = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
-    private val faceTracker = FaceTracker()
+    // No grace frames: once the face is lost or leaves the start-point radius, return to the camera's own AF.
+    private val faceTracker = FaceTracker(maxMissedFrames = 1)
     private var faceRegion: FaceBox? = null
     private var reportedFace: FaceBox? = null
 
@@ -1452,10 +1453,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /**
-     * Feeds one finished preview frame to the face autofocus. A face that is seen takes precedence over the camera's
-     * own autofocus: its bounds become the autofocus region, and the app is told where it is so the focus ring can
-     * follow it. With no face (for a few frames of grace, see [FaceTracker]) the region is removed and the camera
-     * goes back to its own autofocus.
+     * Feeds one finished preview frame to face autofocus. A face may take over the camera's own autofocus only when
+     * its centre lies within [FaceFocus.START_POINT_RADIUS_FRACTION] of the original centred focus point. The test is
+     * made in preview coordinates after zoom and crop are accounted for, so it matches the focus ring's start point.
+     * A face outside that radius (or a face lost on the current frame) immediately removes the face AF region and
+     * returns focus control to the camera's normal continuous autofocus.
      */
     private fun trackFaces(result: CaptureResult) {
         if (faceDetectMode == CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF || calibrating) return
@@ -1463,18 +1465,29 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val array = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
         val arrayBox = FaceBox(array.left.toFloat(), array.top.toFloat(), array.right.toFloat(), array.bottom.toFloat())
 
-        val seen = FaceFocus.pick((result.get(CaptureResult.STATISTICS_FACES) ?: emptyArray()).map {
-            val bounds = it.bounds
-            FaceFocus.Candidate(FaceBox(bounds.left.toFloat(), bounds.top.toFloat(),
-                    bounds.right.toFloat(), bounds.bottom.toFloat()), it.score)
-        })
-        val face = faceTracker.onFrame(seen)?.let { FaceFocus.clamp(it, arrayBox) }
-        steerFocus(face, arrayBox)
-
-        // Where the face sits in the picture the preview shows: the zoom and the stream's shape decide that.
+        // The zoom and stream shape define the actual visible preview region. Calculate it before selecting a face,
+        // because eligibility is based on where the face appears to the user, not on raw sensor coordinates.
         val size = requestedPreviewSize
         val aspect = if (size != null && size.height > 0) size.width.toFloat() / size.height else 0f
         val visible = FaceFocus.visibleRegion(arrayBox, result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: 1f, aspect)
+
+        // Filter first, then pick the largest qualifying face. A larger face elsewhere in the frame must not prevent
+        // a smaller, centrally positioned face from taking autofocus.
+        val eligibleCandidates = (result.get(CaptureResult.STATISTICS_FACES) ?: emptyArray()).mapNotNull { detected ->
+            val bounds = detected.bounds
+            val sensorFace = FaceFocus.clamp(
+                FaceBox(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat()),
+                arrayBox,
+            ) ?: return@mapNotNull null
+            val previewFace = FaceFocus.inFrame(sensorFace, visible) ?: return@mapNotNull null
+            if (!FaceFocus.isNearStartPoint(previewFace, aspect)) return@mapNotNull null
+            FaceFocus.Candidate(sensorFace, detected.score)
+        }
+
+        val seen = FaceFocus.pick(eligibleCandidates)
+        val face = faceTracker.onFrame(seen)?.let { FaceFocus.clamp(it, arrayBox) }
+        steerFocus(face, arrayBox)
+
         val inFrame = if (face == null) null else FaceFocus.inFrame(face, visible)
         if (FaceFocus.differs(reportedFace, inFrame, FaceFocus.REPORT_MOVE_FRACTION)) {
             reportedFace = inFrame

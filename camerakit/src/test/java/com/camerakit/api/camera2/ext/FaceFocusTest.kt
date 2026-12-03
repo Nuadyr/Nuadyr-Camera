@@ -49,6 +49,37 @@ class FaceFocusTest {
     }
 
     @Test
+    fun faceMustBeWithinTheRestingFocusRadius() {
+        val atStart = FaceBox(0.45f, 0.45f, 0.55f, 0.55f)
+        val nearStart = FaceBox(0.62f, 0.45f, 0.72f, 0.55f)
+        val outsideRadius = FaceBox(0.64f, 0.45f, 0.74f, 0.55f)
+
+        assertTrue(FaceFocus.isNearStartPoint(atStart, aspect = 1f))
+        assertTrue(FaceFocus.isNearStartPoint(nearStart, aspect = 1f))
+        assertFalse(FaceFocus.isNearStartPoint(outsideRadius, aspect = 1f))
+    }
+
+    @Test
+    fun startRadiusUsesTheShorterPreviewDimension() {
+        val nearTop = FaceBox(0.45f, 0.53f, 0.55f, 0.63f)
+        val tooFarTowardTop = FaceBox(0.45f, 0.55f, 0.55f, 0.65f)
+
+        // In a portrait preview (width / height = 0.5), vertical distance is scaled against the shorter width.
+        assertTrue(FaceFocus.isNearStartPoint(nearTop, aspect = 0.5f))
+        assertFalse(FaceFocus.isNearStartPoint(tooFarTowardTop, aspect = 0.5f))
+    }
+
+    @Test
+    fun resettingTheTrackerAfterOneMissDropsTheFaceImmediately() {
+        val tracker = FaceTracker(maxMissedFrames = 1)
+        val face = FaceBox(0.4f, 0.4f, 0.6f, 0.6f)
+
+        assertEquals(face, tracker.onFrame(face))
+        assertNull(tracker.onFrame(null))
+        assertNull(tracker.onFrame(null))
+    }
+
+    @Test
     fun movesSmallerThanTheFractionDoNotCount() {
         val before = FaceBox(100f, 100f, 200f, 200f)
         val nudged = FaceBox(110f, 100f, 210f, 200f)
