@@ -19,6 +19,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -731,10 +732,13 @@ private fun LoadingCover(visible: Boolean, failed: Boolean, modifier: Modifier =
 }
 
 /**
- * Face-aware focus indicator. With no detected face it stays at the original
- * centre position and original control diameter. When a face is detected, the
- * ring moves and resizes with a short, restrained tween; there is no continuous
- * pulsing, scaling loop, or opacity animation.
+ * Focus indicator behaviour:
+ * - Before autofocus locks, remain exactly centred at the original control diameter.
+ * - Once autofocus is locked and a face is available, move to that face and expand around it.
+ * - While the lock remains, follow face movement with a restrained tween.
+ * - The instant the face or focus lock is lost, snap back to the centred control state.
+ *
+ * There is no continuous pulsing, breathing, rotation, or idle animation.
  */
 @Composable
 private fun FocusRing(
@@ -749,34 +753,34 @@ private fun FocusRing(
     )
 
     BoxWithConstraints(modifier = modifier) {
-        val targetCenterX = face?.let {
+        // Detection alone must not move the indicator. The face becomes the target only after
+        // Camera2 reports a completed autofocus lock.
+        val lockedFace = face.takeIf { focused }
+        val targetCenterX = lockedFace?.let {
             val rawCenter = (it.left + it.right) / 2f
             if (mirrored) 1f - rawCenter else rawCenter
         } ?: 0.5f
-        val targetCenterY = face?.let { (it.top + it.bottom) / 2f } ?: 0.5f
-
-        // Keep the original small centre marker when face detection has no result.
-        // When a face is present, size the circle to enclose its longer dimension.
-        val targetDiameter = if (face == null) {
+        val targetCenterY = lockedFace?.let { (it.top + it.bottom) / 2f } ?: 0.5f
+        val targetDiameter = if (lockedFace == null) {
             FocusRingDiameter
         } else {
-            maxOf(maxWidth * face.width, maxHeight * face.height) * 1.18f
+            maxOf(maxWidth * lockedFace.width, maxHeight * lockedFace.height) * 1.18f
         }.coerceIn(FocusRingDiameter, 240.dp)
 
-        // A short tween filters detector jitter without making the indicator lag behind the subject.
+        // Face-following is eased; losing the face/lock resets position and size immediately.
         val centerX by animateFloatAsState(
             targetValue = targetCenterX,
-            animationSpec = tween(durationMillis = 180),
+            animationSpec = if (lockedFace != null) tween(durationMillis = 220) else snap(),
             label = "focusRingCenterX",
         )
         val centerY by animateFloatAsState(
             targetValue = targetCenterY,
-            animationSpec = tween(durationMillis = 180),
+            animationSpec = if (lockedFace != null) tween(durationMillis = 220) else snap(),
             label = "focusRingCenterY",
         )
         val ringDiameter by animateDpAsState(
             targetValue = targetDiameter,
-            animationSpec = tween(durationMillis = 180),
+            animationSpec = if (lockedFace != null) tween(durationMillis = 220) else snap(),
             label = "focusRingDiameter",
         )
 
