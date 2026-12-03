@@ -1,0 +1,117 @@
+package com.camerakit.api.camera2.ext
+
+import com.camerakit.type.FaceBox
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * The geometry behind face autofocus: which face to follow, where it sits in the active array and in the picture the
+ * preview shows, and when it has moved enough to be worth telling the camera or the app about.
+ */
+object FaceFocus {
+
+    /** Faces the camera scores below this (of 100) are ignored. */
+    const val MIN_SCORE = 50
+
+    /** The autofocus region is only resent when the face moved by more than this share of the sensor width. */
+    const val REGION_MOVE_FRACTION = 0.03f
+
+    /** The app is only told about a face that moved by more than this share of the frame. */
+    const val REPORT_MOVE_FRACTION = 0.01f
+
+    private const val NO_ZOOM = 1f
+
+    /** One face the camera found: its bounds (active array pixels) and its score. */
+    class Candidate(val box: FaceBox, val score: Int)
+
+    /** The largest face scored [MIN_SCORE] or more, or null when there is none. */
+    fun pick(candidates: List<Candidate>): FaceBox? =
+            candidates
+                    .filter { it.score >= MIN_SCORE && it.box.width > 0f && it.box.height > 0f }
+                    .maxByOrNull { it.box.width * it.box.height }
+                    ?.box
+
+    /** [face] cut to [bounds], or null when nothing of it is left inside. */
+    fun clamp(face: FaceBox, bounds: FaceBox): FaceBox? {
+        val left = face.left.coerceIn(bounds.left, bounds.right)
+        val top = face.top.coerceIn(bounds.top, bounds.bottom)
+        val right = face.right.coerceIn(bounds.left, bounds.right)
+        val bottom = face.bottom.coerceIn(bounds.top, bounds.bottom)
+        return if (right > left && bottom > top) FaceBox(left, top, right, bottom) else null
+    }
+
+    /**
+     * The part of the active array [array] the preview shows: the array divided by [zoomRatio] (a ratio below 1 shows
+     * the whole array), centred, and cut to the stream's shape ([aspect], width over height, or 0 when unknown).
+     */
+    fun visibleRegion(array: FaceBox, zoomRatio: Float, aspect: Float): FaceBox {
+        val zoom = if (zoomRatio > NO_ZOOM) zoomRatio else NO_ZOOM
+        var width = array.width / zoom
+        var height = array.height / zoom
+        if (aspect > 0f && height > 0f) {
+            if (width / height > aspect) width = height * aspect else height = width / aspect
+        }
+        val centreX = (array.left + array.right) / 2f
+        val centreY = (array.top + array.bottom) / 2f
+        return FaceBox(centreX - width / 2f, centreY - height / 2f, centreX + width / 2f, centreY + height / 2f)
+    }
+
+    /**
+     * [face] as a share of [visible] (0 to 1 on both axes, cut to the frame), or null when it lies outside the
+     * frame or the frame has no size.
+     */
+    fun inFrame(face: FaceBox, visible: FaceBox): FaceBox? {
+        if (visible.width <= 0f || visible.height <= 0f) return null
+        val left = (face.left - visible.left) / visible.width
+        val top = (face.top - visible.top) / visible.height
+        val right = (face.right - visible.left) / visible.width
+        val bottom = (face.bottom - visible.top) / visible.height
+        if (right <= 0f || left >= 1f || bottom <= 0f || top >= 1f) return null
+        return FaceBox(left.coerceIn(0f, 1f), top.coerceIn(0f, 1f), right.coerceIn(0f, 1f), bottom.coerceIn(0f, 1f))
+    }
+
+    /**
+     * True when [now] is different from [before] by more than [fraction] of [reference] on any edge, or when one of
+     * them is null and the other is not. Two nulls do not differ.
+     */
+    fun differs(before: FaceBox?, now: FaceBox?, fraction: Float, reference: Float = 1f): Boolean {
+        if (before == null || now == null) return (before == null) != (now == null)
+        val move = max(
+                max(abs(before.left - now.left), abs(before.top - now.top)),
+                max(abs(before.right - now.right), abs(before.bottom - now.bottom)))
+        return move > fraction * reference
+    }
+}
+
+/**
+ * Follows one face from frame to frame. A face that is seen is returned as it is; one that is missed is kept for
+ * [maxMissedFrames] frames (a face is often lost for a frame or two), then dropped.
+ */
+class FaceTracker(private val maxMissedFrames: Int = MAX_MISSED_FRAMES) {
+
+    private var face: FaceBox? = null
+    private var missed = 0
+
+    /** @return the face to follow after this frame, or null when there is none */
+    fun onFrame(seen: FaceBox?): FaceBox? {
+        if (seen != null) {
+            face = seen
+            missed = 0
+            return seen
+        }
+        if (face == null) return null
+        missed++
+        if (missed >= maxMissedFrames) reset()
+        return face
+    }
+
+    /** Forgets the face. */
+    fun reset() {
+        face = null
+        missed = 0
+    }
+
+    companion object {
+        const val MAX_MISSED_FRAMES = 10
+    }
+}

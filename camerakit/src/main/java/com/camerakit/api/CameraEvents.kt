@@ -1,5 +1,6 @@
 package com.camerakit.api
 
+import com.camerakit.type.FaceBox
 import com.camerakit.type.LensInfo
 
 interface CameraEvents {
@@ -32,5 +33,11 @@ interface CameraEvents {
      * zoom stop of a lens that focuses clearly closer, or null when there is none. Camera2 only.
      */
     fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?) {}
+
+    /**
+     * The face autofocus follows changed. [face] is the face as a share of the visible frame (0 to 1 on both axes,
+     * in the sensor's orientation), or null when there is none. Camera2 only.
+     */
+    fun onFaceChanged(face: FaceBox?) {}
 
 }

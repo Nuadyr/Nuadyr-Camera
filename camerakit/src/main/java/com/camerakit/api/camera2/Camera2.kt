@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
+import android.hardware.camera2.params.MeteringRectangle
 import android.media.ImageReader
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
