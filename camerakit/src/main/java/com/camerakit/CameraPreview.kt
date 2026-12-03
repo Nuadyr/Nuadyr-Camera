@@ -324,6 +324,10 @@ class CameraPreview : FrameLayout, CameraEvents {
         listener?.onFocusChanged(focused)
     }
 
+    override fun onFaceChanged(face: com.camerakit.type.FaceBox?) {
+        listener?.onFaceChanged(face)
+    }
+
     // State enums:
 
     enum class LifecycleState {
@@ -440,6 +444,9 @@ class CameraPreview : FrameLayout, CameraEvents {
         fun onPreviewStarted()
         fun onPreviewStopped()
         fun onFocusChanged(focused: Boolean)
+
+        /** Face bounds in normalized preview coordinates, or null when no face is tracked. */
+        fun onFaceChanged(face: com.camerakit.type.FaceBox?)
 
         /** The zoom stops were corrected after the camera opened; read them again with [getZoomStops]. */
         fun onZoomStopsChanged()

@@ -10,11 +10,17 @@ import android.net.Uri
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
+import com.camerakit.CameraKitView
+import com.camerakit.type.FaceBox
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -28,6 +34,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -143,6 +151,7 @@ private const val EV_INACTIVE_TICK_ALPHA = 0.5f
 
 private val LoadingIndicatorSize = 48.dp
 private val LoadingIndicatorStroke = 4.dp
+private val FocusRingMinimumDiameter = 56.dp
 
 internal val FocusGreen = Color(0xFF34C759)
 
@@ -306,7 +315,12 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
         if (settings.gridOn) GridOverlay(modifier = Modifier.fillMaxSize())
         if (settings.levelOn) LevelOverlay(modifier = Modifier.fillMaxSize())
 
-        FocusRing(focused = controller.focused, modifier = Modifier.align(Alignment.Center))
+        FocusRing(
+            focused = controller.focused,
+            face = controller.face,
+            mirrored = controller.isFront && CameraKitView.FRONT_PREVIEW_MIRRORED,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // Covers the viewfinder while the next preview starts (after a flip, or on start / resume). It sits under
         // the controls, which stay usable.
@@ -718,14 +732,73 @@ private fun LoadingCover(visible: Boolean, failed: Boolean, modifier: Modifier =
     }
 }
 
-/** Focus indicator: white while searching, green once autofocus has locked on. Small so it never hides the subject. */
+/**
+ * Pulsing focus indicator. Camera2 moves its AF metering region onto the tracked face; this ring follows
+ * the same normalized face bounds and expands/contracts around the face centre while autofocus settles.
+ * The front preview is mirrored, so the horizontal centre is mirrored before placing the ring.
+ */
 @Composable
-private fun FocusRing(focused: Boolean, modifier: Modifier = Modifier) {
-    val color by animateColorAsState(if (focused) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA), label = "focusRing")
-    Canvas(modifier = modifier.size(FocusRingDiameter)) {
-        val stroke = IndicatorStroke.toPx()
-        // Inset by half the stroke so the outline stays inside the canvas and the ring measures exactly its diameter.
-        drawCircle(color = color, radius = (size.minDimension - stroke) / 2, center = Offset(size.width / 2, size.height / 2), style = Stroke(width = stroke))
+private fun FocusRing(
+    focused: Boolean,
+    face: FaceBox?,
+    mirrored: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val color by animateColorAsState(
+        if (focused) FocusGreen else Color.White.copy(alpha = 0.82f),
+        label = "focusRingColor",
+    )
+    val pulse = rememberInfiniteTransition(label = "focusRingPulse")
+    val scale by pulse.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "focusRingScale",
+    )
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "focusRingAlpha",
+    )
+
+    BoxWithConstraints(modifier = modifier) {
+        val tracked = face
+        val centerX = if (tracked == null) 0.5f else {
+            val raw = (tracked.left + tracked.right) / 2f
+            if (mirrored) 1f - raw else raw
+        }
+        val centerY = if (tracked == null) 0.5f else (tracked.top + tracked.bottom) / 2f
+        // Enclose the detected face with a circle based on its longer dimension, rather than drawing an oval.
+        val faceDiameter = if (tracked == null) {
+            72.dp
+        } else {
+            maxOf(maxWidth * tracked.width, maxHeight * tracked.height) * 1.18f
+        }.coerceIn(FocusRingMinimumDiameter, 240.dp)
+        val ringSize = faceDiameter * scale
+        val ringColor = color.copy(alpha = color.alpha * pulseAlpha)
+
+        Canvas(
+            Modifier
+                .offset(
+                    x = maxWidth * centerX - ringSize / 2,
+                    y = maxHeight * centerY - ringSize / 2,
+                )
+                .size(ringSize),
+        ) {
+            val stroke = 2.5.dp.toPx()
+            drawCircle(
+                color = ringColor,
+                radius = (size.minDimension - stroke) / 2f,
+                style = Stroke(width = stroke),
+            )
+        }
     }
 }
 

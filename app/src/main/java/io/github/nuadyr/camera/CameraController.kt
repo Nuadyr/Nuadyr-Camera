@@ -21,6 +21,7 @@ import com.camerakit.CameraKit
 import com.camerakit.CameraKitView
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.LensInfo
+import com.camerakit.type.FaceBox
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -121,6 +122,10 @@ class CameraController(private val context: Context) {
     var focused by mutableStateOf(false)
         private set
 
+    /** Current tracked face in normalized preview coordinates, or null when face tracking is unavailable. */
+    var face by mutableStateOf<FaceBox?>(null)
+        private set
+
     /** Exposure compensation as an index; the EV shown to the user is [evValue]. Reset to 0 when the camera flips. */
     var evIndex by mutableIntStateOf(0)
         private set
@@ -203,6 +208,7 @@ class CameraController(private val context: Context) {
                 subjectTooClose = false
                 closerLensStop = null
                 focused = false
+                face = null
                 previewLoading = true
                 previewFailed = false
             }
@@ -217,9 +223,11 @@ class CameraController(private val context: Context) {
 
             override fun onStop() {
                 focused = false
+                face = null
             }
         })
         setFocusListener { locked -> focused = locked }
+        setFaceListener { trackedFace -> face = trackedFace }
         setErrorListener { _, error ->
             Log.e(LOG_TAG, "Camera failed: ${error.message}")
             previewLoading = false
@@ -282,6 +290,7 @@ class CameraController(private val context: Context) {
         applyFlash(false)
         flashAvailable = false
         focused = false
+        face = null
         previewLoading = true
         previewFailed = false
         view.toggleFacing()

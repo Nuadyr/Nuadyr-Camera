@@ -20,6 +20,7 @@ import com.camerakit.type.CameraFacing;
 import com.camerakit.type.CameraFlash;
 import com.camerakit.type.CameraSize;
 import com.camerakit.type.LensInfo;
+import com.camerakit.type.FaceBox;
 import jpegkit.Jpeg;
 
 import org.jetbrains.annotations.NotNull;
@@ -49,6 +50,9 @@ public class CameraKitView extends GestureLayout {
      * permission.
      */
     public static final int PERMISSION_CAMERA = 1;
+
+    /** Front-camera preview is horizontally mirrored; face coordinates are mirrored before UI placement. */
+    public static final boolean FRONT_PREVIEW_MIRRORED = true;
 
     /**
      * Flag for handling requesting the {@link android.Manifest.permission#RECORD_AUDIO}
@@ -204,6 +208,11 @@ public class CameraKitView extends GestureLayout {
 
     }
 
+    /** Receives the face currently followed by Camera2 autofocus; null means no face is tracked. */
+    public interface FaceListener {
+        void onFaceChanged(@Nullable FaceBox face);
+    }
+
     /**
      *
      */
@@ -268,6 +277,7 @@ public class CameraKitView extends GestureLayout {
     private CameraListener mCameraListener;
     private PreviewListener mPreviewListener;
     private FocusListener mFocusListener;
+    private FaceListener mFaceListener;
     private ErrorListener mErrorListener;
     private PermissionsListener mPermissionsListener;
 
@@ -404,6 +414,18 @@ public class CameraKitView extends GestureLayout {
                         }
                     });
                 }
+            }
+
+            @Override
+            public void onFaceChanged(@Nullable final FaceBox face) {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mFaceListener != null) {
+                            mFaceListener.onFaceChanged(face);
+                        }
+                    }
+                });
             }
 
             @Override
@@ -1134,6 +1156,11 @@ public class CameraKitView extends GestureLayout {
      */
     public void setFocusListener(FocusListener focusListener) {
         mFocusListener = focusListener;
+    }
+
+    /** Sets the listener for the face followed by Camera2 autofocus. */
+    public void setFaceListener(@Nullable FaceListener faceListener) {
+        mFaceListener = faceListener;
     }
 
     /**
