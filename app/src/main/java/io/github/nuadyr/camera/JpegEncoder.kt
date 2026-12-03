@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.camerakit.api.camera2.ext.PixelTurn
 import com.camerakit.api.camera2.ext.ShotPass
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 
@@ -24,7 +25,6 @@ private const val LOG_TAG = "JpegEncoder"
  */
 object JpegEncoder {
     private const val BYTES_PER_PIXEL = 4
-    private const val OPAQUE: Byte = -1
     private const val QUALITY = 95
     private const val MID_GREY = 0.5
 
@@ -32,7 +32,7 @@ object JpegEncoder {
     class Jpeg(val bytes: ByteArray)
 
     /** The decoded picture as bytes: 4 per pixel (red, green, blue, alpha), no row padding. */
-    private class Pixels(val bytes: ByteArray, val width: Int, val height: Int, val hasAlpha: Boolean)
+    private class Pixels(val bytes: ByteArray, val width: Int, val height: Int)
 
     /**
      * The upright JPEG of [jpeg], or null when it cannot be made at all (the caller then keeps the original JPEG, so a
@@ -52,13 +52,8 @@ object JpegEncoder {
     }
 
     private fun encode(jpeg: ByteArray, shotPass: Boolean): ByteArray? {
-        val sourceFile = File.createTempFile("nuadyr_src_", ".jpg")
-        val sourceExif = try {
-            sourceFile.writeBytes(jpeg)
-            runCatching { ExifInterface(sourceFile.absolutePath) }.getOrNull()
-        } finally {
-            sourceFile.delete()
-        }
+        // The metadata is read from memory: it is only read, so no temporary file of the whole JPEG is needed.
+        val sourceExif = runCatching { ExifInterface(ByteArrayInputStream(jpeg)) }.getOrNull()
         val orientation = sourceExif?.getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
             ExifInterface.ORIENTATION_NORMAL,
@@ -122,20 +117,10 @@ object JpegEncoder {
                 }
                 raw.copyOf(width * height * BYTES_PER_PIXEL)
             }
-            return Pixels(packed, width, height, hasAlpha = bitmap.hasAlpha() && !allOpaque(packed))
+            return Pixels(packed, width, height)
         } finally {
             bitmap?.recycle()
         }
-    }
-
-    /** Whether every alpha byte of [pixels] is 255, so JPEG can ignore alpha without changing the visible picture. */
-    private fun allOpaque(pixels: ByteArray): Boolean {
-        var at = BYTES_PER_PIXEL - 1
-        while (at < pixels.size) {
-            if (pixels[at] != OPAQUE) return false
-            at += BYTES_PER_PIXEL
-        }
-        return true
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.camerakit.api.camera2.ext
 
 import java.nio.ByteBuffer
+import java.util.stream.IntStream
 
 /**
  * Turns a picture held as 4-byte pixels (any channel order) by a multiple of 90 degrees, on the bytes themselves: no
@@ -29,22 +30,32 @@ object PixelTurn {
         val out = ByteBuffer.wrap(target).asIntBuffer()
         val outWidth = if (turn == HALF) width else height
         val outHeight = if (turn == HALF) height else width
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val value = source.get(y * width + x)
-                val toX: Int
-                val toY: Int
-                when (turn) {
-                    QUARTER -> { toX = height - 1 - y; toY = x }
-                    HALF -> { toX = width - 1 - x; toY = height - 1 - y }
-                    else -> { toX = y; toY = width - 1 - x }
+
+        // Reading a row and writing a column would touch a new cache line for almost every pixel, so the picture is
+        // moved in TILE x TILE blocks, and the bands of blocks go to several cores (the writes of two bands never
+        // meet, and neither buffer's position is used).
+        val tileRows = (height + TILE - 1) / TILE
+        IntStream.range(0, tileRows).parallel().forEach { tileRow ->
+            val y0 = tileRow * TILE
+            val y1 = minOf(height, y0 + TILE)
+            var x0 = 0
+            while (x0 < width) {
+                val x1 = minOf(width, x0 + TILE)
+                for (y in y0 until y1) {
+                    val rowStart = y * width
+                    when (turn) {
+                        QUARTER -> for (x in x0 until x1) out.put(x * outWidth + (height - 1 - y), source.get(rowStart + x))
+                        HALF -> for (x in x0 until x1) out.put((height - 1 - y) * outWidth + (width - 1 - x), source.get(rowStart + x))
+                        else -> for (x in x0 until x1) out.put((width - 1 - x) * outWidth + y, source.get(rowStart + x))
+                    }
                 }
-                out.put(toY * outWidth + toX, value)
+                x0 = x1
             }
         }
         return Turned(target, outWidth, outHeight)
     }
 
+    private const val TILE = 32
     private const val BYTES_PER_PIXEL = 4
     private const val FULL_TURN = 360
     private const val QUARTER = 90

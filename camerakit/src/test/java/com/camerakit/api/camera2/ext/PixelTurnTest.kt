@@ -68,4 +68,27 @@ class PixelTurnTest {
         PixelTurn.clockwise(src, 3, 2, 90)
         assertArrayEquals(picture(), src)
     }
+
+    @Test
+    fun aPictureLargerThanOneTileTurnsLikeTheDefinition() {
+        // 70 x 45 is more than two tiles each way and ends in partial tiles.
+        val width = 70
+        val height = 45
+        val src = ByteArray(width * height * 4)
+        for (p in 0 until width * height) {
+            src[p * 4] = (p % 251).toByte(); src[p * 4 + 1] = (p / 251).toByte(); src[p * 4 + 2] = 7; src[p * 4 + 3] = 9
+        }
+        fun pixel(bytes: ByteArray, w: Int, x: Int, y: Int) = (0 until 4).map { bytes[(y * w + x) * 4 + it] }
+        for (degrees in intArrayOf(90, 180, 270)) {
+            val t = PixelTurn.clockwise(src, width, height, degrees)
+            for (y in 0 until height) for (x in 0 until width) {
+                val (toX, toY) = when (degrees) {
+                    90 -> (height - 1 - y) to x
+                    180 -> (width - 1 - x) to (height - 1 - y)
+                    else -> y to (width - 1 - x)
+                }
+                assertEquals(pixel(src, width, x, y), pixel(t.pixels, t.width, toX, toY))
+            }
+        }
+    }
 }

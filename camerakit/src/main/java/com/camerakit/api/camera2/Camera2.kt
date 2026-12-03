@@ -1282,12 +1282,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             meteredExposureNs = exposure
             meteredIso = (iso.toLong() * boost / POST_RAW_BOOST_NONE).toInt()
         }
-        lowLightDetector.update(
-                result.get(CaptureResult.SENSOR_SENSITIVITY),
-                result.get(CaptureResult.SENSOR_EXPOSURE_TIME))
-        dimSceneDetector.update(
-                result.get(CaptureResult.SENSOR_SENSITIVITY),
-                result.get(CaptureResult.SENSOR_EXPOSURE_TIME))
+        lowLightDetector.update(iso, exposure)
+        dimSceneDetector.update(iso, exposure)
     }
 
     /**

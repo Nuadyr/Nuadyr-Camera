@@ -45,6 +45,7 @@ private const val GRID_ALPHA = 0.4f
 private val GridStroke = 1.dp
 
 private const val LEVEL_TOLERANCE_DEGREES = 1f
+private const val TILT_STEPS_PER_DEGREE = 10f
 private const val HALF = 0.5f
 
 /** Past this share of gravity lying across the screen plane the phone is too flat for a horizon to mean anything. */
@@ -150,7 +151,10 @@ private fun rememberTiltDegrees(): State<Float?> {
             ?: manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
+                // The readout shows tenths of a degree, so a smaller change would redraw the same picture; the
+                // state only changes (and the overlay only recomposes) when a tenth does.
                 tilt.value = LevelMath.tiltDegrees(event.values[0], event.values[1], event.values[2])
+                    ?.let { Math.round(it * TILT_STEPS_PER_DEGREE) / TILT_STEPS_PER_DEGREE }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

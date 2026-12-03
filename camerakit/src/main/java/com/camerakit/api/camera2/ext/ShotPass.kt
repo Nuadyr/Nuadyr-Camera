@@ -1,5 +1,6 @@
 package com.camerakit.api.camera2.ext
 
+import java.util.stream.IntStream
 import kotlin.math.exp
 
 /**
@@ -21,6 +22,12 @@ import kotlin.math.exp
  *     and the result is converted back to RGB, because the pass works on RGB pixels. Luma keeps its full resolution.
  *
  * Each stage has its own switch, and [ENABLED] turns the whole pass off.
+ *
+ * The work is cut into bands of [BAND_ROWS] rows that run in parallel. The bands do not depend on the number of cores,
+ * so a fixed seed still gives the same output on any phone. The Gaussian is applied as a horizontal and a vertical
+ * pass (the 2D Gaussian is the product of two 1D ones, edges repeated either way), which is the same blur as the
+ * direct 2D convolution up to float rounding at about a quarter of the work. The noise and the chroma stage run
+ * together row by row, so each row is read from memory once for both.
  */
 object ShotPass {
 
@@ -60,9 +67,33 @@ object ShotPass {
         if (pixelCount > Int.MAX_VALUE / BYTES_PER_PIXEL || rgba.size < pixelCount * BYTES_PER_PIXEL) return false
 
         if (options.microContrast) microContrast(rgba, width, height)
-        if (options.poissonNoise) poissonNoise(rgba, pixelCount.toInt(), buildPoissonTable(), options.seed)
-        if (options.chroma422) chroma422(rgba, width, height)
+        if (options.poissonNoise || options.chroma422) {
+            val cdf = if (options.poissonNoise) buildPoissonTable() else null
+            val seed = options.seed
+            // Noise first, then chroma, as ever; both only look at the row they are on, so a row can go through
+            // both while it is still in the cache.
+            forEachBand(height) { startRow, endRow, band ->
+                var state = if (cdf != null) scrambleSeed(seed + band) else 0L
+                for (row in startRow until endRow) {
+                    if (cdf != null) state = poissonNoiseRow(rgba, row * width, width, cdf, state)
+                    if (options.chroma422) chromaRow(rgba, row, width)
+                }
+            }
+        }
         return true
+    }
+
+    /** Runs [body] for every band of [BAND_ROWS] rows of a picture [rows] high, the bands in parallel. */
+    private inline fun forEachBand(rows: Int, crossinline body: (startRow: Int, endRow: Int, band: Int) -> Unit) {
+        val bands = (rows + BAND_ROWS - 1) / BAND_ROWS
+        if (bands <= 1) {
+            body(0, rows, 0)
+            return
+        }
+        IntStream.range(0, bands).parallel().forEach { band ->
+            val start = band * BAND_ROWS
+            body(start, minOf(rows, start + BAND_ROWS), band)
+        }
     }
 
     // ---- Stage 1: micro contrast -------------------------------------------------------------------------------
@@ -70,60 +101,76 @@ object ShotPass {
     private fun microContrast(rgba: ByteArray, width: Int, height: Int) {
         val n = width * height
         val luma = FloatArray(n)
-        for (i in 0 until n) {
-            val p = i * BYTES_PER_PIXEL
-            val red = rgba[p].toInt() and 0xFF
-            val green = rgba[p + 1].toInt() and 0xFF
-            val blue = rgba[p + 2].toInt() and 0xFF
-            // Rec. 601 weights, not rounded.
-            luma[i] = (77f * red + 150f * green + 29f * blue) / 256f
+        forEachBand(height) { startRow, endRow, _ ->
+            for (i in startRow * width until endRow * width) {
+                val p = i * BYTES_PER_PIXEL
+                val red = rgba[p].toInt() and 0xFF
+                val green = rgba[p + 1].toInt() and 0xFF
+                val blue = rgba[p + 2].toInt() and 0xFF
+                // Rec. 601 weights, not rounded.
+                luma[i] = (77f * red + 150f * green + 29f * blue) / 256f
+            }
         }
 
-        val blurred = gaussianBlur(luma, width, height)
+        val kernel = gaussianKernel()
+        val across = blurAcross(luma, width, height, kernel)
 
-        for (i in 0 until n) {
-            val delta = ((luma[i] - blurred[i]) * MICRO_CONTRAST_AMOUNT).toInt()
-                .coerceIn(-MICRO_CONTRAST_MAX_DELTA, MICRO_CONTRAST_MAX_DELTA)
-            if (delta == 0) continue
-            val p = i * BYTES_PER_PIXEL
-            rgba[p] = clamp255((rgba[p].toInt() and 0xFF) + delta).toByte()
-            rgba[p + 1] = clamp255((rgba[p + 1].toInt() and 0xFF) + delta).toByte()
-            rgba[p + 2] = clamp255((rgba[p + 2].toInt() and 0xFF) + delta).toByte()
+        // The vertical pass finishes the blur one pixel at a time and puts the difference straight onto the pixel,
+        // so the blurred picture is never held in full.
+        val radius = MICRO_CONTRAST_RADIUS
+        val size = 2 * radius + 1
+        forEachBand(height) { startRow, endRow, _ ->
+            val rowBase = IntArray(size)
+            for (y in startRow until endRow) {
+                for (ky in 0 until size) rowBase[ky] = (y + ky - radius).coerceIn(0, height - 1) * width
+                val own = y * width
+                for (x in 0 until width) {
+                    var sum = 0f
+                    for (ky in 0 until size) sum += kernel[ky] * across[rowBase[ky] + x]
+                    val delta = ((luma[own + x] - sum) * MICRO_CONTRAST_AMOUNT).toInt()
+                        .coerceIn(-MICRO_CONTRAST_MAX_DELTA, MICRO_CONTRAST_MAX_DELTA)
+                    if (delta == 0) continue
+                    val p = (own + x) * BYTES_PER_PIXEL
+                    rgba[p] = clamp255((rgba[p].toInt() and 0xFF) + delta).toByte()
+                    rgba[p + 1] = clamp255((rgba[p + 1].toInt() and 0xFF) + delta).toByte()
+                    rgba[p + 2] = clamp255((rgba[p + 2].toInt() and 0xFF) + delta).toByte()
+                }
+            }
         }
     }
 
-    /**
-     * The Gaussian blur of [src] as one direct 2D convolution with a (2 * radius + 1) squared kernel, in floats, with the
-     * edge pixel repeated past the edge. No separable passes, no rounding of anything in between.
-     */
-    private fun gaussianBlur(src: FloatArray, width: Int, height: Int): FloatArray {
+    /** The one-dimensional Gaussian ([MICRO_CONTRAST_SIGMA], [MICRO_CONTRAST_RADIUS] each way), weights adding up to 1. */
+    private fun gaussianKernel(): FloatArray {
         val radius = MICRO_CONTRAST_RADIUS
-        val size = 2 * radius + 1
-        val kernel = FloatArray(size * size)
+        val kernel = FloatArray(2 * radius + 1)
         var total = 0f
-        for (ky in -radius..radius) {
-            for (kx in -radius..radius) {
-                val weight = exp(-(kx * kx + ky * ky) / (2f * MICRO_CONTRAST_SIGMA * MICRO_CONTRAST_SIGMA))
-                kernel[(ky + radius) * size + kx + radius] = weight
-                total += weight
-            }
+        for (k in -radius..radius) {
+            val weight = exp(-(k * k) / (2f * MICRO_CONTRAST_SIGMA * MICRO_CONTRAST_SIGMA))
+            kernel[k + radius] = weight
+            total += weight
         }
         for (i in kernel.indices) kernel[i] /= total
+        return kernel
+    }
 
+    /** [src] blurred along each row with [kernel], the edge pixel repeated past the edge, in floats. */
+    private fun blurAcross(src: FloatArray, width: Int, height: Int, kernel: FloatArray): FloatArray {
+        val radius = MICRO_CONTRAST_RADIUS
+        val size = kernel.size
         val dst = FloatArray(src.size)
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val inside = x >= radius && x < width - radius && y >= radius && y < height - radius
-                var sum = 0f
-                for (ky in -radius..radius) {
-                    val rowBase = (if (inside) y + ky else (y + ky).coerceIn(0, height - 1)) * width
-                    val kernelBase = (ky + radius) * size + radius
-                    for (kx in -radius..radius) {
-                        val column = if (inside) x + kx else (x + kx).coerceIn(0, width - 1)
-                        sum += kernel[kernelBase + kx] * src[rowBase + column]
+        forEachBand(height) { startRow, endRow, _ ->
+            for (y in startRow until endRow) {
+                val row = y * width
+                for (x in 0 until width) {
+                    var sum = 0f
+                    if (x >= radius && x < width - radius) {
+                        val first = row + x - radius
+                        for (k in 0 until size) sum += kernel[k] * src[first + k]
+                    } else {
+                        for (k in 0 until size) sum += kernel[k] * src[row + (x + k - radius).coerceIn(0, width - 1)]
                     }
+                    dst[row + x] = sum
                 }
-                dst[y * width + x] = sum
             }
         }
         return dst
@@ -132,12 +179,13 @@ object ShotPass {
     // ---- Stage 2: Poisson shot noise ---------------------------------------------------------------------------
 
     /**
-     * Replaces every colour value v by a draw from Poisson(v), cut off at 255. A draw is one uniform number looked up
-     * in the cumulative distribution of that v (see [buildPoissonTable]): exact, and a few comparisons per value.
+     * Replaces every colour value v of the [count] pixels from pixel [firstPixel] by a draw from Poisson(v), cut off at
+     * 255. A draw is one uniform number looked up in the cumulative distribution of that v (see [buildPoissonTable]):
+     * exact, and a few comparisons per value. Returns the generator state to carry on with.
      */
-    private fun poissonNoise(rgba: ByteArray, pixelCount: Int, cdf: IntArray, seed: Long) {
-        var state = scrambleSeed(seed)
-        for (i in 0 until pixelCount) {
+    private fun poissonNoiseRow(rgba: ByteArray, firstPixel: Int, count: Int, cdf: IntArray, seedState: Long): Long {
+        var state = seedState
+        for (i in firstPixel until firstPixel + count) {
             val p = i * BYTES_PER_PIXEL
             for (channel in 0 until COLOUR_CHANNELS) {
                 val value = rgba[p + channel].toInt() and 0xFF
@@ -159,6 +207,7 @@ object ShotPass {
                 rgba[p + channel] = low.toByte()
             }
         }
+        return state
     }
 
     /**
@@ -194,38 +243,36 @@ object ShotPass {
     // ---- Stage 3: 8-bit 4:2:2 chroma ---------------------------------------------------------------------------
 
     /**
-     * Y'CbCr 4:2:2 and back, row by row and in place. The two chroma values of a pair of pixels (columns 0 and 1, 2 and
+     * Y'CbCr 4:2:2 and back for one row, in place. The two chroma values of a pair of pixels (columns 0 and 1, 2 and
      * 3, ...) are averaged and shared; a last column without a partner keeps its own. Luma is not shared.
      */
-    private fun chroma422(rgba: ByteArray, width: Int, height: Int) {
-        for (row in 0 until height) {
-            var x = 0
-            while (x < width) {
-                val first = (row * width + x) * BYTES_PER_PIXEL
-                val hasPartner = x + 1 < width
-                val second = first + BYTES_PER_PIXEL
+    private fun chromaRow(rgba: ByteArray, row: Int, width: Int) {
+        var x = 0
+        while (x < width) {
+            val first = (row * width + x) * BYTES_PER_PIXEL
+            val hasPartner = x + 1 < width
+            val second = first + BYTES_PER_PIXEL
 
-                val r0 = rgba[first].toInt() and 0xFF
-                val g0 = rgba[first + 1].toInt() and 0xFF
-                val b0 = rgba[first + 2].toInt() and 0xFF
-                val y0 = lumaOf(r0, g0, b0)
-                var cb = blueDifferenceOf(r0, g0, b0)
-                var cr = redDifferenceOf(r0, g0, b0)
+            val r0 = rgba[first].toInt() and 0xFF
+            val g0 = rgba[first + 1].toInt() and 0xFF
+            val b0 = rgba[first + 2].toInt() and 0xFF
+            val y0 = lumaOf(r0, g0, b0)
+            var cb = blueDifferenceOf(r0, g0, b0)
+            var cr = redDifferenceOf(r0, g0, b0)
 
-                var y1 = 0
-                if (hasPartner) {
-                    val r1 = rgba[second].toInt() and 0xFF
-                    val g1 = rgba[second + 1].toInt() and 0xFF
-                    val b1 = rgba[second + 2].toInt() and 0xFF
-                    y1 = lumaOf(r1, g1, b1)
-                    cb = (cb + blueDifferenceOf(r1, g1, b1) + 1) shr 1
-                    cr = (cr + redDifferenceOf(r1, g1, b1) + 1) shr 1
-                }
-
-                writeRgb(rgba, first, y0, cb, cr)
-                if (hasPartner) writeRgb(rgba, second, y1, cb, cr)
-                x += 2
+            var y1 = 0
+            if (hasPartner) {
+                val r1 = rgba[second].toInt() and 0xFF
+                val g1 = rgba[second + 1].toInt() and 0xFF
+                val b1 = rgba[second + 2].toInt() and 0xFF
+                y1 = lumaOf(r1, g1, b1)
+                cb = (cb + blueDifferenceOf(r1, g1, b1) + 1) shr 1
+                cr = (cr + redDifferenceOf(r1, g1, b1) + 1) shr 1
             }
+
+            writeRgb(rgba, first, y0, cb, cr)
+            if (hasPartner) writeRgb(rgba, second, y1, cb, cr)
+            x += 2
         }
     }
 
@@ -246,6 +293,9 @@ object ShotPass {
     // ---- Shared ------------------------------------------------------------------------------------------------
 
     private fun clamp255(value: Int): Int = if (value < 0) 0 else if (value > MAX_VALUE) MAX_VALUE else value
+
+    /** Rows per parallel band. Fixed, so the noise of a given seed does not depend on the number of cores. */
+    private const val BAND_ROWS = 64
 
     private const val BYTES_PER_PIXEL = 4
     private const val COLOUR_CHANNELS = 3

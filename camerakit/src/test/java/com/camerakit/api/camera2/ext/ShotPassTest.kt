@@ -278,4 +278,65 @@ class ShotPassTest {
         for (i in 0 until width * height) assertEquals(255, rgba[i * 4 + 3].toInt() and 0xFF)
         assertNotEquals(0, rgba.count { it.toInt() != 0 })
     }
+
+    // ---- parallel bands and the separable blur ----------------------------------------------------------------
+
+    /** The micro contrast as one direct 2D convolution, as the pass was first written: the reference. */
+    private fun directMicroContrast(rgba: ByteArray, width: Int, height: Int): ByteArray {
+        val radius = ShotPass.MICRO_CONTRAST_RADIUS
+        val size = 2 * radius + 1
+        val sigma = ShotPass.MICRO_CONTRAST_SIGMA
+        val kernel = FloatArray(size * size)
+        var total = 0f
+        for (ky in -radius..radius) for (kx in -radius..radius) {
+            val w = Math.exp((-(kx * kx + ky * ky) / (2f * sigma * sigma)).toDouble()).toFloat()
+            kernel[(ky + radius) * size + kx + radius] = w
+            total += w
+        }
+        for (i in kernel.indices) kernel[i] /= total
+        val luma = FloatArray(width * height) { i ->
+            val p = i * 4
+            (77f * (rgba[p].toInt() and 0xFF) + 150f * (rgba[p + 1].toInt() and 0xFF) + 29f * (rgba[p + 2].toInt() and 0xFF)) / 256f
+        }
+        val out = rgba.copyOf()
+        for (y in 0 until height) for (x in 0 until width) {
+            var sum = 0f
+            for (ky in -radius..radius) for (kx in -radius..radius) {
+                sum += kernel[(ky + radius) * size + kx + radius] *
+                        luma[(y + ky).coerceIn(0, height - 1) * width + (x + kx).coerceIn(0, width - 1)]
+            }
+            val delta = ((luma[y * width + x] - sum) * ShotPass.MICRO_CONTRAST_AMOUNT).toInt()
+                .coerceIn(-ShotPass.MICRO_CONTRAST_MAX_DELTA, ShotPass.MICRO_CONTRAST_MAX_DELTA)
+            val p = (y * width + x) * 4
+            for (c in 0 until 3) out[p + c] = ((out[p + c].toInt() and 0xFF) + delta).coerceIn(0, 255).toByte()
+        }
+        return out
+    }
+
+    @Test
+    fun theSeparableBlurMatchesTheDirectConvolutionAcrossBandBoundaries() {
+        // 150 rows is three bands, so rows 63/64 and 127/128 are band edges; the picture is rough on purpose.
+        val width = 37
+        val height = 150
+        val rgba = image(width, height) { x, y ->
+            val v = ((x * 73 + y * 151 + (x * y) % 17 * 29) % 256)
+            intArrayOf(v, (v * 3) % 256, (255 - v))
+        }
+        val expected = directMicroContrast(rgba, width, height)
+        ShotPass.apply(rgba, width, height, contrastOnly)
+        // Float rounding may move a value by one level where the boost sits on a whole number; never more.
+        for (i in rgba.indices) {
+            assertTrue("byte $i", abs((rgba[i].toInt() and 0xFF) - (expected[i].toInt() and 0xFF)) <= 1)
+        }
+    }
+
+    @Test
+    fun theNoiseOfASeedDoesNotDependOnHowTheBandsAreScheduled() {
+        fun run(): ByteArray {
+            val rgba = image(16, 200) { x, y -> grey(30 + (x + y) % 200) }
+            ShotPass.apply(rgba, 16, 200, ShotPass.Options(seed = 99L))
+            return rgba
+        }
+        assertArrayEquals(run(), run())
+    }
 }
