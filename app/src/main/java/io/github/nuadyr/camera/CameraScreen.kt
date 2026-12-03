@@ -16,11 +16,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -733,9 +731,10 @@ private fun LoadingCover(visible: Boolean, failed: Boolean, modifier: Modifier =
 }
 
 /**
- * Pulsing focus indicator. Camera2 moves its AF metering region onto the tracked face; this ring follows
- * the same normalized face bounds and expands/contracts around the face centre while autofocus settles.
- * The front preview is mirrored, so the horizontal centre is mirrored before placing the ring.
+ * Face-aware focus indicator. With no detected face it stays at the original
+ * centre position and original control diameter. When a face is detected, the
+ * ring moves and resizes with a short, restrained tween; there is no continuous
+ * pulsing, scaling loop, or opacity animation.
  */
 @Composable
 private fun FocusRing(
@@ -745,56 +744,53 @@ private fun FocusRing(
     modifier: Modifier = Modifier,
 ) {
     val color by animateColorAsState(
-        if (focused) FocusGreen else Color.White.copy(alpha = 0.82f),
+        if (focused) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA),
         label = "focusRingColor",
-    )
-    val pulse = rememberInfiniteTransition(label = "focusRingPulse")
-    val scale by pulse.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "focusRingScale",
-    )
-    val pulseAlpha by pulse.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "focusRingAlpha",
     )
 
     BoxWithConstraints(modifier = modifier) {
-        val tracked = face
-        val centerX = if (tracked == null) 0.5f else {
-            val raw = (tracked.left + tracked.right) / 2f
-            if (mirrored) 1f - raw else raw
-        }
-        val centerY = if (tracked == null) 0.5f else (tracked.top + tracked.bottom) / 2f
-        // Enclose the detected face with a circle based on its longer dimension, rather than drawing an oval.
-        val faceDiameter = if (tracked == null) {
-            72.dp
+        val targetCenterX = face?.let {
+            val rawCenter = (it.left + it.right) / 2f
+            if (mirrored) 1f - rawCenter else rawCenter
+        } ?: 0.5f
+        val targetCenterY = face?.let { (it.top + it.bottom) / 2f } ?: 0.5f
+
+        // Keep the original small centre marker when face detection has no result.
+        // When a face is present, size the circle to enclose its longer dimension.
+        val targetDiameter = if (face == null) {
+            FocusRingDiameter
         } else {
-            maxOf(maxWidth * tracked.width, maxHeight * tracked.height) * 1.18f
-        }.coerceIn(FocusRingMinimumDiameter, 240.dp)
-        val ringSize = faceDiameter * scale
-        val ringColor = color.copy(alpha = color.alpha * pulseAlpha)
+            maxOf(maxWidth * face.width, maxHeight * face.height) * 1.18f
+        }.coerceIn(FocusRingDiameter, 240.dp)
+
+        // A short tween filters detector jitter without making the indicator lag behind the subject.
+        val centerX by animateFloatAsState(
+            targetValue = targetCenterX,
+            animationSpec = tween(durationMillis = 180),
+            label = "focusRingCenterX",
+        )
+        val centerY by animateFloatAsState(
+            targetValue = targetCenterY,
+            animationSpec = tween(durationMillis = 180),
+            label = "focusRingCenterY",
+        )
+        val ringDiameter by animateDpAsState(
+            targetValue = targetDiameter,
+            animationSpec = tween(durationMillis = 180),
+            label = "focusRingDiameter",
+        )
 
         Canvas(
             Modifier
                 .offset(
-                    x = maxWidth * centerX - ringSize / 2,
-                    y = maxHeight * centerY - ringSize / 2,
+                    x = maxWidth * centerX - ringDiameter / 2,
+                    y = maxHeight * centerY - ringDiameter / 2,
                 )
-                .size(ringSize),
+                .size(ringDiameter),
         ) {
-            val stroke = 2.5.dp.toPx()
+            val stroke = IndicatorStroke.toPx()
             drawCircle(
-                color = ringColor,
+                color = color,
                 radius = (size.minDimension - stroke) / 2f,
                 style = Stroke(width = stroke),
             )
