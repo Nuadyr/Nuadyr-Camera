@@ -108,7 +108,7 @@ private const val NOTICE_MILLIS = 2_500L
  * wait lets it settle so the exposure does not start in the dip. The shutter button fires when the finger lifts
  * (a Compose click is a touch-up), and the volume keys fire when the key is released (see ShutterKeys).
  */
-private val SHUTTER_SETTLE_DELAY = 20.225.milliseconds
+private val SHUTTER_SETTLE_DELAY = 200.milliseconds
 
 private const val MILLIS_PER_SECOND = 1_000L
 
