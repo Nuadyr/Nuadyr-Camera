@@ -11,7 +11,7 @@ A minimal photo camera for Android 15+, written in Kotlin and Jetpack Compose.
 | --- | --- | --- |
 | `:app` | `app/` | The application: Compose UI, MediaStore saving. |
 | `:camerakit` | `camerakit/` | Vendored fork of [CameraKit/camerakit-android](https://github.com/CameraKit/camerakit-android) (`camerakit-Nuadyr`). Provides `CameraKitView`, the live viewfinder and capture. |
-| `:nuadyr-theme` | `nuadyr-theme/` | Material 3 theme: `NuadyrTheme` (Compose) and `Theme.Nuadyr` (XML, used as the app theme). Apache-2.0, see `nuadyr-theme/README.md`. |
+| `:nuadyr-theme` | `nuadyr-theme/` | Material 3 theme: `NuadyrTheme` (Compose) and `Theme.Nuadyr` (XML, used as the app theme). |
 | `:nuadyr-gradle-plugin` | `nuadyr-gradle-plugin/` | Gradle plugin `nuadyr.theme` that adds the theme library to other Android projects. Not used by `:app`. |
 
 `gradle/libs.versions.toml` holds every dependency and plugin version; `gradle/nuadyr-publishing.gradle.kts` sets the Git-tag version and publishing metadata for the theme modules.
@@ -93,7 +93,7 @@ To see where the time of a shot goes, use `adb logcat -s NuadyrCamera JpegEncode
 
 - Root code (`:app`) is MIT, provided without warranty (`LICENSE`).
 - **Capture threading and failure** (`Camera2.capturePhoto()`): the body of `capturePhoto` is posted to the camera thread, where the capture callbacks already run, so the shot state (`photoCallback`, `deferredShot`, `burst`, `captureState`) is only touched from one thread. (`ManagedCameraApi` runs the other calls inline on the caller's thread; its `cameraHandler.run { }` is Kotlin's `run`, not a post.) The callback is `(ByteArray?) -> Unit` all the way up (`CameraActions`, `CameraPreview.PhotoCallback`, `CameraKitView.ImageCallback`) and is called exactly once: with the JPEG, or with **null as soon as the shot is known to have failed**: the preview was not running, the pre-capture or still request threw, the camera reported a failed still, the preview was stopped or the camera released mid-shot, or a newer shot replaced it. `CameraController.capture()` returns null for it and the app shows its failure notice at once; the 20 s `CAPTURE_TIMEOUT_MILLIS` is left for a JPEG that never arrives although nothing reported an error. Check a failure in `adb logcat -s Camera2`: `The shot failed: ...`.
-- `camerakit/` is MIT (`camerakit/LICENSE`); `nuadyr-theme/` and `nuadyr-gradle-plugin/` are Apache-2.0 (`LICENSE` in each folder). See `THIRD_PARTY_NOTICES.md`.
+- `camerakit/` is MIT (`camerakit/LICENSE`). `nuadyr-theme/` and `nuadyr-gradle-plugin/` are local modules of this repository and carry no licence of their own. See `THIRD_PARTY_NOTICES.md`.
 
 ## CI
 

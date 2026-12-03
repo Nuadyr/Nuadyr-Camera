@@ -8,7 +8,7 @@
  *  - sets `group` and derives `version` (see resolveVersion below)
  *  - makes archives reproducible (no timestamps, stable file order)
  *  - when `maven-publish` is applied: adds the GitHub Packages repository and complete POM metadata
- *    (name, description, URL, license, developers, SCM, issue tracker) to every Maven publication
+ *    (name, description, URL, developers, SCM, issue tracker) to every Maven publication
  *  - adds `./gradlew printVersion`
  *
  * It exposes `nuadyr.repositorySlug` ("owner/repo") and `nuadyr.repositoryUrl` through `extra`.
@@ -144,13 +144,6 @@ plugins.withId("maven-publish") {
                 name.convention(project.name)
                 description.convention(provider { project.description ?: project.name })
                 url.set(repositoryUrl)
-                licenses {
-                    license {
-                        name.set("The Apache License, Version 2.0")
-                        url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
-                        distribution.set("repo")
-                    }
-                }
                 developers {
                     developer {
                         id.set(repositoryOwner.lowercase())

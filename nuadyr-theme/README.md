@@ -181,7 +181,3 @@ If you referenced the old names, update them:
 | --- | --- |
 | `@color/window_background` | `@color/nuadyr_window_background` |
 | `@color/ic_launcher_background` | `@color/nuadyr_ic_launcher_background` |
-
-## License
-
-Apache License 2.0. See [LICENSE](LICENSE) (a copy sits in `nuadyr-theme/` and `nuadyr-gradle-plugin/`).

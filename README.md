@@ -103,4 +103,3 @@ Bug reports and pull requests are welcome through [Issues](https://github.com/Nu
 
 - App code (`app/`): MIT, provided without warranty. See [LICENSE](LICENSE).
 - `camerakit/`: MIT, see [camerakit/LICENSE](camerakit/LICENSE).
-- `nuadyr-theme/` and `nuadyr-gradle-plugin/`: Apache-2.0, see the `LICENSE` in each folder.

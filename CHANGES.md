@@ -1,4 +1,4 @@
-# Nuadyr Camera – focus code optimisation
+# Nuadyr Camera – focus code optimisation and licensing clean-up
 
 ## Camera2 (camerakit)
 - **Ring flicker fixed**: `reportFocus` ignores a result without `CONTROL_AF_STATE`. A partial result need not carry it, and it was read as "not focused", so the ring could drop to white and back on locked frames.
@@ -15,3 +15,9 @@
 
 ## Verification
 - Not built or run here: no Android SDK or Gradle in this environment. `FaceFocusTest` gains tests for the throttle, `pick` ties and `hasFace`.
+
+## Licensing removed from nuadyr-theme and nuadyr-gradle-plugin
+- Deleted `nuadyr-theme/LICENSE` and `nuadyr-gradle-plugin/LICENSE` (listed in `DELETE.txt`).
+- Removed the "License" section of `nuadyr-theme/README.md`, the Apache-2.0 line in the root `README.md`, the entry in `THIRD_PARTY_NOTICES.md` (the modules are first-party), and the Apache-2.0 mentions in `docs/TECHNICAL.md`.
+- Removed the `licenses { }` block from the shared POM metadata in `gradle/nuadyr-publishing.gradle.kts`, so no published POM names a licence.
+- The modules are local modules of the repository and carry no licence of their own.
