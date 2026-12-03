@@ -20,6 +20,7 @@ import com.camerakit.api.camera2.ext.*
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
+import com.camerakit.type.FaceBox
 import com.camerakit.type.LensInfo
 
 @RequiresApi(21)
@@ -79,6 +80,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             enterExposureNs = VERY_LOW_LIGHT_ENTER_EXPOSURE_NS,
             exitExposureNs = VERY_LOW_LIGHT_EXIT_EXPOSURE_NS)
 
+    // Decides the edge enhancement of stills. It watches the same metering as [lowLightDetector] but turns the lighter
+    // edge mode on in a dim room already, so sharpening does not bring out the noise of a dark corner. It changes
+    // nothing else: the low light burst is still decided by [lowLightDetector] alone.
+    private val dimSceneDetector = LowLightDetector(
+            enterIso = DIM_SCENE_ENTER_ISO,
+            exitIso = DIM_SCENE_EXIT_ISO,
+            enterExposureNs = DIM_SCENE_ENTER_EXPOSURE_NS,
+            exitExposureNs = DIM_SCENE_EXIT_EXPOSURE_NS)
+
     // The binned readout of the open camera (see BinnedStream): sizes are limited to it.
     private var binnedStream: BinnedStream = BinnedStream.UNKNOWN
 
@@ -126,6 +136,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     // Turns the autofocus of single frames into one steady "too close" state for the app.
     private val tooCloseDetector = TooCloseDetector()
+
+    // Face autofocus (see FaceFocus). The mode is OFF where the camera cannot detect faces or take autofocus regions.
+    // The region is the face (active array pixels) the preview request currently asks autofocus to use, and the
+    // reported face is the one (as a share of the frame) the app was last told about.
+    private var faceDetectMode = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+    private val faceTracker = FaceTracker()
+    private var faceRegion: FaceBox? = null
+    private var reportedFace: FaceBox? = null
 
     // Lens calibration (see LensCalibration). The first time a camera is opened on a device, every lens stop is
     // checked while the first preview runs: the switch ratio of each lens is searched for and then remembered per
@@ -235,7 +253,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         saveLatency()
         assistedShot = false
         lowLightDetector.reset()
+        dimSceneDetector.reset()
         tooCloseDetector.reset()
+        resetFaceFocus()
         cameraDevice?.close()
         cameraDevice = null
         captureSession?.close()
@@ -323,6 +343,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                             val previewRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                             previewRequestBuilder.addTarget(surface)
                             applyContinuousAf(previewRequestBuilder)
+                            applyFaceDetect(previewRequestBuilder)
                             previewRequestBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                             applyStabilization(previewRequestBuilder)
                             applyExposureCompensation(previewRequestBuilder)
@@ -415,6 +436,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         cancelBurst()
         resetWarmup()
         tooCloseDetector.reset()
+        resetFaceFocus()
 
         val captureSession = captureSession
         this.captureSession = null
@@ -1218,14 +1240,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * [STILL_NOISE_REDUCTION_ORDER] (high quality first, as the viewfinder gets frame averaging a still does not), and the
      * automatic part is the edge enhancement:
      *  - Bright scene (low ISO, short exposure): high quality edge enhancement for the most detail.
-     *  - Dark scene (see [lowLightDetector]): the lighter edge enhancement, so it does not bring the remaining
+     *  - Dim scene (see [dimSceneDetector]): the lighter edge enhancement, so it does not bring the remaining
      *    noise back out.
      * Each mode is only set when the camera lists it, falling back to the nearest one it does. FAST edge needs very
      * low light (see the VERY_LOW_LIGHT constants), not just a dim room.
      */
     private fun applyNoiseAndEdge(builder: CaptureRequest.Builder, characteristics: CameraCharacteristics) {
         // With the automatic tuning off, stills use the fixed baseline: high quality edge in every scene.
-        val dark = STILL_AUTO_TUNING && lowLightDetector.isLowLight
+        val dark = STILL_AUTO_TUNING && dimSceneDetector.isLowLight
 
         val noiseMode = characteristics.firstSupportedMode(
                 CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, *STILL_NOISE_REDUCTION_ORDER)
@@ -1241,7 +1263,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (edgeMode != null) builder.set(CaptureRequest.EDGE_MODE, edgeMode)
     }
 
-    /** Feeds the metering of one preview frame to [lowLightDetector]. */
+    /** Feeds the metering of one preview frame to [lowLightDetector] and [dimSceneDetector]. */
     private fun trackLowLight(result: CaptureResult) {
         val exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
@@ -1252,6 +1274,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             meteredIso = (iso.toLong() * boost / POST_RAW_BOOST_NONE).toInt()
         }
         lowLightDetector.update(
+                result.get(CaptureResult.SENSOR_SENSITIVITY),
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME))
+        dimSceneDetector.update(
                 result.get(CaptureResult.SENSOR_SENSITIVITY),
                 result.get(CaptureResult.SENSOR_EXPOSURE_TIME))
     }
@@ -1389,6 +1414,98 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun flashUsableAtLens(): Boolean {
         val index = zoomStops.ratios.indexOf(zoomStops.nearest(zoomRatio))
         return lensInfo.getOrNull(index)?.flash != false
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Face autofocus
+    // ---------------------------------------------------------------------------------------------------------------
+
+    /**
+     * Asks the camera to detect faces on the preview, where it can and where autofocus takes regions (a camera that
+     * cannot steer its focus would only get a ring that promises it). Simple detection is preferred: it is the cheaper
+     * one and bounds and a score are all that is used.
+     */
+    private fun applyFaceDetect(builder: CaptureRequest.Builder) {
+        faceDetectMode = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+        val characteristics = cameraCharacteristics ?: return
+        if ((characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
+        val afModes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: return
+        if (!afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)) return
+        val modes = characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: return
+        faceDetectMode = when {
+            modes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE) -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+            modes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL) -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
+            else -> return
+        }
+        builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faceDetectMode)
+    }
+
+    /** Forgets the face: the next session starts on the camera's own autofocus, and the app is told there is none. */
+    private fun resetFaceFocus() {
+        faceTracker.reset()
+        faceRegion = null
+        if (reportedFace != null) {
+            reportedFace = null
+            onFaceChanged(null)
+        }
+    }
+
+    /**
+     * Feeds one finished preview frame to the face autofocus. A face that is seen takes precedence over the camera's
+     * own autofocus: its bounds become the autofocus region, and the app is told where it is so the focus ring can
+     * follow it. With no face (for a few frames of grace, see [FaceTracker]) the region is removed and the camera
+     * goes back to its own autofocus.
+     */
+    private fun trackFaces(result: CaptureResult) {
+        if (faceDetectMode == CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF || calibrating) return
+        val characteristics = cameraCharacteristics ?: return
+        val array = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val arrayBox = FaceBox(array.left.toFloat(), array.top.toFloat(), array.right.toFloat(), array.bottom.toFloat())
+
+        val seen = FaceFocus.pick((result.get(CaptureResult.STATISTICS_FACES) ?: emptyArray()).map {
+            val bounds = it.bounds
+            FaceFocus.Candidate(FaceBox(bounds.left.toFloat(), bounds.top.toFloat(),
+                    bounds.right.toFloat(), bounds.bottom.toFloat()), it.score)
+        })
+        val face = faceTracker.onFrame(seen)?.let { FaceFocus.clamp(it, arrayBox) }
+        steerFocus(face, arrayBox)
+
+        // Where the face sits in the picture the preview shows: the zoom and the stream's shape decide that.
+        val size = requestedPreviewSize
+        val aspect = if (size != null && size.height > 0) size.width.toFloat() / size.height else 0f
+        val visible = FaceFocus.visibleRegion(arrayBox, result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: 1f, aspect)
+        val inFrame = if (face == null) null else FaceFocus.inFrame(face, visible)
+        if (FaceFocus.differs(reportedFace, inFrame, FaceFocus.REPORT_MOVE_FRACTION)) {
+            reportedFace = inFrame
+            onFaceChanged(inFrame)
+        }
+    }
+
+    /**
+     * Puts [face] (active array pixels) on the preview request as the autofocus region, or takes the region off when
+     * there is no face. Only when the face moved enough to matter, and not while a shot is being prepared: the request
+     * is not touched in the middle of the exposure pre-capture.
+     */
+    private fun steerFocus(face: FaceBox?, array: FaceBox) {
+        if (captureState != STATE_PREVIEW) return
+        if (!FaceFocus.differs(faceRegion, face, FaceFocus.REGION_MOVE_FRACTION, array.width)) return
+        val builder = previewRequestBuilder ?: return
+        val session = captureSession ?: return
+        try {
+            if (face == null) {
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, null)
+            } else {
+                val left = face.left.toInt()
+                val top = face.top.toInt()
+                val region = MeteringRectangle(left, top, maxOf(1, face.right.toInt() - left),
+                        maxOf(1, face.bottom.toInt() - top), MeteringRectangle.METERING_WEIGHT_MAX)
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
+            }
+            session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            faceRegion = face
+        } catch (e: Exception) {
+            Log.e("Camera2", "Could not move the autofocus region to the face", e)
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1601,6 +1718,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
             result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { latency.onFrame(it) }
             trackCloseFocus(result)
+            trackFaces(result)
             process(result)
             maybeWarmUp()
         }
@@ -1637,6 +1755,16 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private const val VERY_LOW_LIGHT_EXIT_ISO = 1000
         private const val VERY_LOW_LIGHT_ENTER_EXPOSURE_NS = 100_000_000L // 1/10 s
         private const val VERY_LOW_LIGHT_EXIT_EXPOSURE_NS = 66_000_000L   // ~1/15 s
+
+        /**
+         * A dim room (not very low light) already gets the lighter edge enhancement on stills: from these limits on,
+         * sharpening amplifies the noise of flat surfaces more than it adds detail. Set from one measured shot: a kitchen
+         * still taken at ISO 689 and 1/33 s showed heavy grain, and sat under the earlier limits (ISO 800, 1/20 s).
+         */
+        private const val DIM_SCENE_ENTER_ISO = 400
+        private const val DIM_SCENE_EXIT_ISO = 250
+        private const val DIM_SCENE_ENTER_EXPOSURE_NS = 25_000_000L // 1/40 s
+        private const val DIM_SCENE_EXIT_EXPOSURE_NS = 16_000_000L  // ~1/60 s
 
         /** Where what the camera's latency taught (see LatencyTracker) is remembered, per camera. */
         private const val LATENCY_PREFS = "nuadyr_latency"
