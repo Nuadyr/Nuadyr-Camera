@@ -1,24 +1,17 @@
-# Nuadyr Camera – centred face autofocus gate and focus indicator
+# Nuadyr Camera – focus code optimisation
 
-## Face autofocus eligibility
-- Face-specific autofocus is permitted only when the detected face centre is within a radius of `0.18` of the original centred focus-circle position (`0.5, 0.5`).
-- The radius is measured relative to the preview's shorter dimension, so it behaves consistently in portrait and landscape.
-- Detection candidates are filtered before selecting the largest qualifying face. A larger face outside the permitted radius cannot block a smaller face that is inside it.
-- A face outside the permitted radius is not sent to `CONTROL_AF_REGIONS`; the camera returns to its own continuous autofocus.
-- Face loss or leaving the permitted radius clears the face region and reported face immediately; the face tracker has no missed-frame grace period.
+## Camera2 (camerakit)
+- **Ring flicker fixed**: `reportFocus` ignores a result without `CONTROL_AF_STATE`. A partial result need not carry it, and it was read as "not focused", so the ring could drop to white and back on locked frames.
+- **Face autofocus, idle frames**: a frame with no face while none is followed returns before anything is looked up or allocated (before: a characteristics lookup, a region box, a candidate list and a visible-region box on every frame). The active array is cached per opened camera and cleared with the characteristics.
+- **Face region updates throttled**: a face that only moves is sent to the camera at most every 120 ms (`FaceFocus.REGION_MIN_INTERVAL_MILLIS`), because each change restarts the repeating request. A face found or lost still goes out at once, so the centred start-point gate and the no-grace-frame rule behave as before. A failed update is no longer retried on every frame.
+- **Too-close detector**: the common frame (autofocus fine, hint off) returns before the lens and closest-focus lookups; the detector's result is unchanged.
+- `FaceFocus.pick` is a single loop instead of a filter plus `maxByOrNull`; `FaceTracker.hasFace` added.
 
-## Focus indicator and wiring
-- Added `CameraKitView.FaceListener` and `setFaceListener(...)`.
-- Forwarded Camera2 face updates through `CameraPreview` to `CameraKitView` on the UI thread.
-- Added `CameraKitView.FRONT_PREVIEW_MIRRORED` and used it when mapping front-camera face bounds.
-- Connected face updates to `CameraController` state and clear tracked face state when the preview stops or camera closes.
-- The focus indicator remains centred at its original control diameter while autofocus is searching.
-- After autofocus locks and an eligible face is available, the indicator moves to the face and expands to surround its bounds.
-- While the lock remains, the indicator follows face movement with a restrained 220 ms tween.
-- If the face or focus lock is lost, position and diameter snap back immediately to the centred control state.
-- No continuous pulsing, breathing, rotation, bouncing, or opacity animation.
+## App
+- **FocusRing**: `focused` and `face` are passed as lambdas, so a face update recomposes only the ring and not the whole viewfinder. The ring's centre and size are animated in pixels and read while drawing (no per-frame recomposition or layout, no `offset`/`size` modifiers). Look, colours, 220 ms tween, snap on loss, 1.18 face margin, 12 dp minimum and 240 dp maximum are unchanged.
+
+## Not changed
+- The centred start-point radius, no grace frames, lock-gated ring movement and what the ring looks like.
 
 ## Verification
-- ZIP structure and source paths: checked; no extra project-wrapper directory is included.
-- Face eligibility helper: compiled with the installed Kotlin compiler and exercised against centred, in-radius, out-of-radius, and portrait-aspect cases.
-- Gradle unit tests/build: not run; the Gradle wrapper could not download Gradle 8.10.2 because `services.gradle.org` was unreachable (`UnknownHostException`).
+- Not built or run here: no Android SDK or Gradle in this environment. `FaceFocusTest` gains tests for the throttle, `pick` ties and `hasFace`.

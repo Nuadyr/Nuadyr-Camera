@@ -109,4 +109,31 @@ class FaceFocusTest {
         tracker.reset()
         assertNull(tracker.onFrame(null))
     }
+
+    @Test
+    fun aFaceThatOnlyMovesIsHeldBackBetweenRequestsButOneFoundOrLostIsNot() {
+        val face = FaceBox(100f, 100f, 200f, 200f)
+        val moved = FaceBox(400f, 100f, 500f, 200f)
+        assertTrue(FaceFocus.moveTooSoon(face, moved, FaceFocus.REGION_MIN_INTERVAL_MILLIS - 1))
+        assertFalse(FaceFocus.moveTooSoon(face, moved, FaceFocus.REGION_MIN_INTERVAL_MILLIS))
+        assertFalse(FaceFocus.moveTooSoon(null, moved, 0L))
+        assertFalse(FaceFocus.moveTooSoon(face, null, 0L))
+    }
+
+    @Test
+    fun pickKeepsTheFirstOfTwoFacesOfTheSameSize() {
+        val first = FaceFocus.Candidate(FaceBox(0f, 0f, 100f, 100f), 80)
+        val second = FaceFocus.Candidate(FaceBox(200f, 0f, 300f, 100f), 90)
+        assertEquals(first.box, FaceFocus.pick(listOf(first, second)))
+    }
+
+    @Test
+    fun theTrackerSaysWhetherItFollowsAFace() {
+        val tracker = FaceTracker(maxMissedFrames = 1)
+        assertFalse(tracker.hasFace)
+        tracker.onFrame(FaceBox(1f, 1f, 2f, 2f))
+        assertTrue(tracker.hasFace)
+        tracker.onFrame(null)
+        assertFalse(tracker.hasFace)
+    }
 }

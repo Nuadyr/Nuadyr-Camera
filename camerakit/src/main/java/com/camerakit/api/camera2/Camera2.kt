@@ -146,6 +146,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private val faceTracker = FaceTracker(maxMissedFrames = 1)
     private var faceRegion: FaceBox? = null
     private var reportedFace: FaceBox? = null
+    // When the autofocus region was last put on the request (right or wrong), so a moving face is not sent every frame.
+    private var faceSteeredAt = 0L
+    // The active array of the open camera as a box; cleared with the characteristics it came from.
+    @Volatile
+    private var activeArrayBox: FaceBox? = null
 
     // Lens calibration (see LensCalibration). The first time a camera is opened on a device, every lens stop is
     // checked while the first preview runs: the switch ratio of each lens is searched for and then remembered per
@@ -211,6 +216,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     lastActivePhysicalId = null
                     this@Camera2.cameraDevice = cameraDevice
                     this@Camera2.cameraCharacteristics = cameraCharacteristics
+                    activeArrayBox = null
                     val cameraAttributes = Attributes(cameraCharacteristics, facing, binnedStream, zoomStops,
                             buildLensInfo(cameraCharacteristics))
                     this@Camera2.cameraAttributes = cameraAttributes
@@ -264,6 +270,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         captureSession = null
         cameraAttributes = null
         cameraCharacteristics = null
+        activeArrayBox = null
         binnedStream = BinnedStream.UNKNOWN
         zoomStops = ZoomStops.SINGLE
         lastActivePhysicalId = null
@@ -1348,7 +1355,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     /** Reports autofocus transitions: "focused" is a passive (continuous AF) or locked focus. */
     private fun reportFocus(result: CaptureResult) {
-        val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+        // A partial result need not carry the AF state. Reading "no state" as "not focused" would drop the ring to
+        // white and back to green on every frame whose partial result lacks it, so such a result says nothing.
+        val afState = result.get(CaptureResult.CONTROL_AF_STATE) ?: return
         val focused = afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
                 afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
         if (focused != focusLocked) {
@@ -1446,10 +1455,19 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun resetFaceFocus() {
         faceTracker.reset()
         faceRegion = null
+        faceSteeredAt = 0L
         if (reportedFace != null) {
             reportedFace = null
             onFaceChanged(null)
         }
+    }
+
+    /** The active array as a box, read from the characteristics once per opened camera rather than on every frame. */
+    private fun activeArray(): FaceBox? {
+        activeArrayBox?.let { return it }
+        val array = cameraCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+        return FaceBox(array.left.toFloat(), array.top.toFloat(), array.right.toFloat(), array.bottom.toFloat())
+                .also { activeArrayBox = it }
     }
 
     /**
@@ -1461,9 +1479,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      */
     private fun trackFaces(result: CaptureResult) {
         if (faceDetectMode == CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF || calibrating) return
-        val characteristics = cameraCharacteristics ?: return
-        val array = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
-        val arrayBox = FaceBox(array.left.toFloat(), array.top.toFloat(), array.right.toFloat(), array.bottom.toFloat())
+        val faces = result.get(CaptureResult.STATISTICS_FACES)
+        // The common frame: no face in it and none followed. Nothing is allocated and nothing is looked up.
+        if (faces.isNullOrEmpty() && !faceTracker.hasFace && faceRegion == null && reportedFace == null) return
+        val arrayBox = activeArray() ?: return
 
         // The zoom and stream shape define the actual visible preview region. Calculate it before selecting a face,
         // because eligibility is based on where the face appears to the user, not on raw sensor coordinates.
@@ -1473,7 +1492,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         // Filter first, then pick the largest qualifying face. A larger face elsewhere in the frame must not prevent
         // a smaller, centrally positioned face from taking autofocus.
-        val eligibleCandidates = (result.get(CaptureResult.STATISTICS_FACES) ?: emptyArray()).mapNotNull { detected ->
+        val eligibleCandidates = (faces ?: emptyArray()).mapNotNull { detected ->
             val bounds = detected.bounds
             val sensorFace = FaceFocus.clamp(
                 FaceBox(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat()),
@@ -1503,8 +1522,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun steerFocus(face: FaceBox?, array: FaceBox) {
         if (captureState != STATE_PREVIEW) return
         if (!FaceFocus.differs(faceRegion, face, FaceFocus.REGION_MOVE_FRACTION, array.width)) return
+        // Every change restarts the repeating request, so a face that only moves is followed a few times a second,
+        // not on every frame. A face found or lost goes out at once.
+        val now = SystemClock.uptimeMillis()
+        if (FaceFocus.moveTooSoon(faceRegion, face, now - faceSteeredAt)) return
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
+        faceSteeredAt = now
         try {
             if (face == null) {
                 builder.set(CaptureRequest.CONTROL_AF_REGIONS, null)
@@ -1536,6 +1560,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val afState = result.get(CaptureResult.CONTROL_AF_STATE)
         val unfocused = afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED ||
                 afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+        // The common frame: autofocus is fine and the hint is off. Nothing to look up, and the detector only needs
+        // to know the run of "too close" frames is over.
+        if (!unfocused && !tooCloseDetector.tooClose) {
+            tooCloseDetector.onFrame(unfocused = false, atClosest = false)
+            return
+        }
         val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: zoomStops.physicalIdOf(zoomRatio)
         val lens = if (activeId == null) ownLensProfile else lensProfiles[activeId]
         val atClosest = ClosestFocus.atClosest(result.get(CaptureResult.LENS_FOCUS_DISTANCE), lens?.minFocusDiopters ?: 0f)

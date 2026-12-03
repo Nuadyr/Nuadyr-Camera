@@ -16,6 +16,9 @@ object FaceFocus {
     /** The autofocus region is only resent when the face moved by more than this share of the sensor width. */
     const val REGION_MOVE_FRACTION = 0.03f
 
+    /** A face that only moves is sent to the camera at most this often; each change restarts the repeating request. */
+    const val REGION_MIN_INTERVAL_MILLIS = 120L
+
     /** The app is only told about a face that moved by more than this share of the frame. */
     const val REPORT_MOVE_FRACTION = 0.01f
 
@@ -32,11 +35,27 @@ object FaceFocus {
     class Candidate(val box: FaceBox, val score: Int)
 
     /** The largest face scored [MIN_SCORE] or more, or null when there is none. */
-    fun pick(candidates: List<Candidate>): FaceBox? =
-            candidates
-                    .filter { it.score >= MIN_SCORE && it.box.width > 0f && it.box.height > 0f }
-                    .maxByOrNull { it.box.width * it.box.height }
-                    ?.box
+    fun pick(candidates: List<Candidate>): FaceBox? {
+        var best: FaceBox? = null
+        var bestArea = 0f
+        for (candidate in candidates) {
+            val box = candidate.box
+            if (candidate.score < MIN_SCORE || box.width <= 0f || box.height <= 0f) continue
+            val area = box.width * box.height
+            if (best == null || area > bestArea) {
+                best = box
+                bestArea = area
+            }
+        }
+        return best
+    }
+
+    /**
+     * True when a face that is already followed ([before]) only moved to [now] and [sinceLastMillis] is shorter than
+     * [REGION_MIN_INTERVAL_MILLIS]. A face found or lost (either side null) is never held back.
+     */
+    fun moveTooSoon(before: FaceBox?, now: FaceBox?, sinceLastMillis: Long): Boolean =
+            before != null && now != null && sinceLastMillis < REGION_MIN_INTERVAL_MILLIS
 
     /** [face] cut to [bounds], or null when nothing of it is left inside. */
     fun clamp(face: FaceBox, bounds: FaceBox): FaceBox? {
@@ -117,6 +136,9 @@ class FaceTracker(private val maxMissedFrames: Int = MAX_MISSED_FRAMES) {
 
     private var face: FaceBox? = null
     private var missed = 0
+
+    /** True while a face is being followed. */
+    val hasFace: Boolean get() = face != null
 
     /** @return the face to follow after this frame, or null when there is none */
     fun onFrame(seen: FaceBox?): FaceBox? {

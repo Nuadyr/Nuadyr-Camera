@@ -17,7 +17,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
@@ -45,7 +44,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -85,6 +83,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -315,8 +314,8 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
         if (settings.levelOn) LevelOverlay(modifier = Modifier.fillMaxSize())
 
         FocusRing(
-            focused = controller.focused,
-            face = controller.face,
+            focused = { controller.focused },
+            face = { controller.face },
             mirrored = controller.isFront && CameraKitView.FRONT_PREVIEW_MIRRORED,
             modifier = Modifier.fillMaxSize(),
         )
@@ -739,68 +738,63 @@ private fun LoadingCover(visible: Boolean, failed: Boolean, modifier: Modifier =
  * - The instant the face or focus lock is lost, snap back to the centred control state.
  *
  * There is no continuous pulsing, breathing, rotation, or idle animation.
+ *
+ * [focused] and [face] are read here, not by the caller, so a face update recomposes only the ring and not the whole
+ * viewfinder. The animated values are read while drawing, so a tween frame redraws the ring and does not recompose
+ * or lay out anything.
  */
 @Composable
 private fun FocusRing(
-    focused: Boolean,
-    face: FaceBox?,
+    focused: () -> Boolean,
+    face: () -> FaceBox?,
     mirrored: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val isFocused = focused()
     val color by animateColorAsState(
-        if (focused) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA),
+        if (isFocused) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA),
         label = "focusRingColor",
     )
+    val density = LocalDensity.current.density
 
     BoxWithConstraints(modifier = modifier) {
         // Detection alone must not move the indicator. The face becomes the target only after
         // Camera2 reports a completed autofocus lock.
-        val lockedFace = face.takeIf { focused }
+        val lockedFace = face().takeIf { isFocused }
+        val width = constraints.maxWidth.toFloat()
+        val height = constraints.maxHeight.toFloat()
         val targetCenterX = lockedFace?.let {
             val rawCenter = (it.left + it.right) / 2f
             if (mirrored) 1f - rawCenter else rawCenter
         } ?: 0.5f
         val targetCenterY = lockedFace?.let { (it.top + it.bottom) / 2f } ?: 0.5f
+        val minDiameter = FocusRingDiameter.value * density
         val targetDiameter = if (lockedFace == null) {
-            FocusRingDiameter
+            minDiameter
         } else {
-            maxOf(maxWidth * lockedFace.width, maxHeight * lockedFace.height) * 1.18f
-        }.coerceIn(FocusRingDiameter, 240.dp)
+            maxOf(width * lockedFace.width, height * lockedFace.height) * 1.18f
+        }.coerceIn(minDiameter, MAX_RING_DP * density)
 
         // Face-following is eased; losing the face/lock resets position and size immediately.
-        val centerX by animateFloatAsState(
-            targetValue = targetCenterX,
-            animationSpec = if (lockedFace != null) tween(durationMillis = 220) else snap(),
-            label = "focusRingCenterX",
-        )
-        val centerY by animateFloatAsState(
-            targetValue = targetCenterY,
-            animationSpec = if (lockedFace != null) tween(durationMillis = 220) else snap(),
-            label = "focusRingCenterY",
-        )
-        val ringDiameter by animateDpAsState(
-            targetValue = targetDiameter,
-            animationSpec = if (lockedFace != null) tween(durationMillis = 220) else snap(),
-            label = "focusRingDiameter",
-        )
+        val spec = if (lockedFace != null) tween<Float>(durationMillis = 220) else snap<Float>()
+        val centerX by animateFloatAsState(targetValue = targetCenterX, animationSpec = spec, label = "focusRingCenterX")
+        val centerY by animateFloatAsState(targetValue = targetCenterY, animationSpec = spec, label = "focusRingCenterY")
+        val ringDiameter by animateFloatAsState(targetValue = targetDiameter, animationSpec = spec, label = "focusRingDiameter")
 
-        Canvas(
-            Modifier
-                .offset(
-                    x = maxWidth * centerX - ringDiameter / 2,
-                    y = maxHeight * centerY - ringDiameter / 2,
-                )
-                .size(ringDiameter),
-        ) {
+        Canvas(Modifier.fillMaxSize()) {
             val stroke = IndicatorStroke.toPx()
             drawCircle(
                 color = color,
-                radius = (size.minDimension - stroke) / 2f,
+                radius = (ringDiameter - stroke) / 2f,
+                center = Offset(size.width * centerX, size.height * centerY),
                 style = Stroke(width = stroke),
             )
         }
     }
 }
+
+/** The largest the ring grows to when it surrounds a face, in dp. */
+private const val MAX_RING_DP = 240f
 
 @Composable
 private fun RowScope.Slot(content: @Composable () -> Unit) {
