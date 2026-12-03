@@ -16,7 +16,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -147,6 +151,7 @@ private const val EV_INACTIVE_TICK_ALPHA = 0.5f
 
 private val LoadingIndicatorSize = 48.dp
 private val LoadingIndicatorStroke = 4.dp
+private val FocusRingMinimumDiameter = 56.dp
 
 internal val FocusGreen = Color(0xFF34C759)
 
@@ -728,9 +733,9 @@ private fun LoadingCover(visible: Boolean, failed: Boolean, modifier: Modifier =
 }
 
 /**
- * Focus indicator: white while searching, green once autofocus has locked on. When Camera2 tracks a face, the ring
- * follows its bounds; otherwise it remains at the viewfinder centre. Front-camera coordinates are mirrored to match
- * the preview surface.
+ * Pulsing focus indicator. Camera2 moves its AF metering region onto the tracked face; this ring follows
+ * the same normalized face bounds and expands/contracts around the face centre while autofocus settles.
+ * The front preview is mirrored, so the horizontal centre is mirrored before placing the ring.
  */
 @Composable
 private fun FocusRing(
@@ -740,42 +745,59 @@ private fun FocusRing(
     modifier: Modifier = Modifier,
 ) {
     val color by animateColorAsState(
-        if (focused) FocusGreen else Color.White.copy(alpha = INDICATOR_IDLE_ALPHA),
-        label = "focusRing",
+        if (focused) FocusGreen else Color.White.copy(alpha = 0.82f),
+        label = "focusRingColor",
     )
+    val pulse = rememberInfiniteTransition(label = "focusRingPulse")
+    val scale by pulse.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "focusRingScale",
+    )
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "focusRingAlpha",
+    )
+
     BoxWithConstraints(modifier = modifier) {
         val tracked = face
-        if (tracked == null) {
-            Canvas(Modifier.align(Alignment.Center).size(FocusRingDiameter)) {
-                val stroke = IndicatorStroke.toPx()
-                drawCircle(
-                    color = color,
-                    radius = (size.minDimension - stroke) / 2,
-                    center = Offset(size.width / 2, size.height / 2),
-                    style = Stroke(width = stroke),
-                )
-            }
+        val centerX = if (tracked == null) 0.5f else {
+            val raw = (tracked.left + tracked.right) / 2f
+            if (mirrored) 1f - raw else raw
+        }
+        val centerY = if (tracked == null) 0.5f else (tracked.top + tracked.bottom) / 2f
+        // Enclose the detected face with a circle based on its longer dimension, rather than drawing an oval.
+        val faceDiameter = if (tracked == null) {
+            72.dp
         } else {
-            val left = if (mirrored) 1f - tracked.right else tracked.left
-            val top = tracked.top
-            val width = maxWidth * tracked.width
-            val height = maxHeight * tracked.height
-            Canvas(
-                Modifier
-                    .offset(x = maxWidth * left, y = maxHeight * top)
-                    .size(width, height),
-            ) {
-                val stroke = IndicatorStroke.toPx()
-                drawOval(
-                    color = color,
-                    topLeft = Offset(stroke / 2, stroke / 2),
-                    size = androidx.compose.ui.geometry.Size(
-                        (size.width - stroke).coerceAtLeast(0f),
-                        (size.height - stroke).coerceAtLeast(0f),
-                    ),
-                    style = Stroke(width = stroke),
+            maxOf(maxWidth * tracked.width, maxHeight * tracked.height) * 1.18f
+        }.coerceIn(FocusRingMinimumDiameter, 240.dp)
+        val ringSize = faceDiameter * scale
+        val ringColor = color.copy(alpha = color.alpha * pulseAlpha)
+
+        Canvas(
+            Modifier
+                .offset(
+                    x = maxWidth * centerX - ringSize / 2,
+                    y = maxHeight * centerY - ringSize / 2,
                 )
-            }
+                .size(ringSize),
+        ) {
+            val stroke = 2.5.dp.toPx()
+            drawCircle(
+                color = ringColor,
+                radius = (size.minDimension - stroke) / 2f,
+                style = Stroke(width = stroke),
+            )
         }
     }
 }
