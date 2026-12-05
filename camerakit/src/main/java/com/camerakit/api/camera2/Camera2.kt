@@ -118,6 +118,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var ownLensProfile: LensProfile? = null
     private var lensInfo: List<LensInfo> = emptyList()
 
+    // What the camera reported for the single still in progress (see StillMetadata), cleared when a shot starts. It
+    // is read when that shot's JPEG is handed over, to correct the EXIF the camera wrote (see ExifPatcher). It stays
+    // null when the JPEG arrives before its capture result: the camera's own EXIF is then kept.
+    private var stillMetadata: StillMetadata? = null
+
     // Latency (see LatencyTracker): time to first frame, shutter lag, and the pre-capture timeout learned from how the
     // camera answers. What is learned is kept per camera between launches.
     private val latency = LatencyTracker()
@@ -1008,6 +1013,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /** Starts the shot the app asked for with [capturePhoto], once nothing is in its way. */
     private fun startShot() {
         deferredShot = false
+        stillMetadata = null
         // Three 50 MP frames would not fit in memory, and the assist only picks one of them: a full-resolution shot is single.
         assistedShot = !imageReaderHighResolution && LowLightAssist.shouldAssist(
                 veryLowLight = lowLightDetector.isLowLight,
@@ -1123,6 +1129,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                             latency.onStillResult(SystemClock.uptimeMillis())
                             logStillResult(result)
+                            stillMetadata = stillMetadataOf(result)
                             returnToPreview()
                         }
 
@@ -1152,6 +1159,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /** The frames of one assisted shot. Its counters are only changed on the camera thread. */
     private class Burst(val session: CameraCaptureSession, val builder: CaptureRequest.Builder) {
         val jpegs = ArrayList<ByteArray>()
+        // The capture result of each frame, in the order the results arrived (the order the JPEGs arrive in).
+        val metadata = ArrayList<StillMetadata?>()
         var startedAt = 0L
         var requested = 0
         var completed = 0
@@ -1189,6 +1198,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                     latency.onStillResult(SystemClock.uptimeMillis())
                     logStillResult(result)
+                    burst.metadata.add(stillMetadataOf(result))
                     burst.completed++
                     advanceBurst(burst)
                 }
@@ -1270,8 +1280,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         }
 
         val best = pickBestJpeg(burst.jpegs)
+        val bestIndex = burst.jpegs.indexOf(best)
         returnToPreview()
-        deliverPhoto(best)
+        deliverPhoto(best, if (burst.metadata.size == burst.jpegs.size) burst.metadata.getOrNull(bestIndex) else null)
     }
 
     /** The JPEG to keep. The bytes are returned exactly as the camera produced them. */
@@ -1438,6 +1449,42 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
                 CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY, CaptureRequest.NOISE_REDUCTION_MODE_FAST) ?: return
         builder.set(CaptureRequest.NOISE_REDUCTION_MODE, mode)
+    }
+
+    /**
+     * What the camera reported for one still: the ISO (sensor sensitivity with the post-RAW boost), the focal length
+     * the lens really used and its 35 mm equivalent. The equivalent comes from the profile of the lens the result says
+     * was active, scaled by the real focal length and by any digital zoom beyond that lens's own stop.
+     */
+    private fun stillMetadataOf(result: CaptureResult): StillMetadata {
+        val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+        val profile = (if (activeId != null) lensProfiles[activeId] else null) ?: currentLensProfile()
+        val resultFocal = result.get(CaptureResult.LENS_FOCAL_LENGTH)
+        val applied = result.get(CaptureResult.CONTROL_ZOOM_RATIO)
+        val stopIndex = if (activeId != null) zoomStops.physicalIds.indexOf(activeId) else -1
+        val stopRatio = zoomStops.ratios.getOrNull(stopIndex) ?: ZoomStops.MAIN_RATIO
+        return StillMetadata(
+                iso = StillMetadataBuilder.iso(
+                        result.get(CaptureResult.SENSOR_SENSITIVITY),
+                        result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)),
+                focalLengthMm = resultFocal,
+                equivalentFocalLength = if (profile == null) null else StillMetadataBuilder.equivalent(
+                        resultFocal, profile.focalLengthMm, profile.equivalentFocalLength, applied, stopRatio))
+    }
+
+    /**
+     * Corrects the ISO, the focal length and the 35 mm equivalent in the EXIF of [jpeg] to what the capture result
+     * says (see [ExifPatcher]). The JPEG keeps its size, and the app copies these tags on as it does the others. The
+     * log line shows what was reported and which tags were written; a tag the camera left out cannot be added.
+     */
+    private fun fixExif(jpeg: ByteArray, metadata: StillMetadata?) {
+        if (metadata == null) {
+            Log.w("Camera2", "EXIF fix: no capture result for this still, the camera's own EXIF is kept")
+            return
+        }
+        val report = ExifPatcher.patch(jpeg, metadata.iso, metadata.focalLengthMm, metadata.equivalentFocalLength)
+        Log.i("Camera2", "EXIF fix: iso=${metadata.iso} focal=${metadata.focalLengthMm} mm " +
+                "35mm=${metadata.equivalentFocalLength} mm, written: ${report.patched}")
     }
 
     /** What the camera actually did for a still, to check against the saved photo's EXIF when a result looks soft. */
@@ -1719,9 +1766,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /** Hands the JPEG to the app, and reports how long the shot took from the press. */
-    private fun deliverPhoto(jpeg: ByteArray) {
+    private fun deliverPhoto(jpeg: ByteArray, metadata: StillMetadata?) {
         val callback = photoCallback
         photoCallback = null
+        fixExif(jpeg, metadata)
         val lag = latency.onJpegDelivered(SystemClock.uptimeMillis())
         if (lag != null) {
             val warmup = if (jpegWarmup.hasRun) "warm-up ran" else "no warm-up"
@@ -1831,7 +1879,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                             val bytes = ByteArray(buffer.remaining())
                             buffer.get(bytes)
                             image.close()
-                            deliverPhoto(bytes)
+                            deliverPhoto(bytes, stillMetadata)
                         }
                     }
                 }
