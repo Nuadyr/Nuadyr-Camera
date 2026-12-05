@@ -28,7 +28,10 @@ object ExifPatcher {
     private const val ENTRY_SIZE = 12
     private const val FOCAL_DENOMINATOR = 1000
 
-    /** Rewrites the tags of [jpeg] for which [iso], [focalLengthMm] or [equivalent] is not null. */
+    /**
+     * Rewrites the tags of [jpeg] for which [iso], [focalLengthMm] or [equivalent] is not null. The ISO is only raised:
+     * an ISO the camera wrote that is already larger is kept.
+     */
     fun patch(jpeg: ByteArray, iso: Int?, focalLengthMm: Float?, equivalent: Int?): Report {
         val patched = LinkedHashSet<String>()
         try {
@@ -40,7 +43,12 @@ object ExifPatcher {
 
             if (iso != null) {
                 val entry = findEntry(jpeg, order, tiff, exifIfd, TAG_ISO)
-                if (entry != null && writeWhole(jpeg, order, entry, iso)) patched.add(ISO)
+                // The larger of the camera's own EXIF value and the capture result wins: each source can leave part of
+                // the gain out (digital gain after the sensor readout), and a part left out only ever makes it lower.
+                val existing = if (entry != null) readWhole(jpeg, order, entry) else null
+                if (entry != null && (existing == null || iso > existing) && writeWhole(jpeg, order, entry, iso)) {
+                    patched.add(ISO)
+                }
             }
             if (equivalent != null) {
                 val entry = findEntry(jpeg, order, tiff, exifIfd, TAG_FOCAL_LENGTH_35MM)
@@ -88,6 +96,16 @@ object ExifPatcher {
             if (order.u16(jpeg, entry) == tag) return entry
         }
         return null
+    }
+
+    /** The value of a one-value SHORT or LONG entry, null for any other shape. */
+    private fun readWhole(jpeg: ByteArray, order: Order, entry: Int): Int? {
+        if (order.u32(jpeg, entry + 4) != 1) return null
+        return when (order.u16(jpeg, entry + 2)) {
+            TYPE_SHORT -> order.u16(jpeg, entry + 8)
+            TYPE_LONG -> order.u32(jpeg, entry + 8)
+            else -> null
+        }
     }
 
     /** Writes [value] into a one-value SHORT or LONG entry, in place. False for any other shape. */

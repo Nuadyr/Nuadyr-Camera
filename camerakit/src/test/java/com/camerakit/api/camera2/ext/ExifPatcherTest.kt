@@ -62,13 +62,29 @@ class ExifPatcherTest {
         for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
             val data = jpeg(order)
             val size = data.size
-            val report = ExifPatcher.patch(data, 817, 5.93f, 24)
+            val report = ExifPatcher.patch(data, 2400, 5.93f, 24)
             assertEquals(setOf(ExifPatcher.ISO, ExifPatcher.FOCAL_LENGTH_35MM, ExifPatcher.FOCAL_LENGTH), report.patched)
             assertEquals(size, data.size)
-            assertEquals(817, valueOf(data, order, 0x8827))
+            assertEquals(2400, valueOf(data, order, 0x8827))
             assertEquals(24, valueOf(data, order, 0xA405))
             assertEquals(5930, valueOf(data, order, 0x920A))
         }
+    }
+
+    @Test
+    fun aLargerIsoTheCameraWroteIsKept() {
+        for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+            val data = jpeg(order)
+            val report = ExifPatcher.patch(data, 300, null, null)
+            assertTrue(report.patched.isEmpty())
+            assertEquals(1687, valueOf(data, order, 0x8827))
+        }
+    }
+
+    @Test
+    fun anEqualIsoIsNotRewritten() {
+        val data = jpeg(ByteOrder.LITTLE_ENDIAN)
+        assertTrue(ExifPatcher.patch(data, 1687, null, null).patched.isEmpty())
     }
 
     @Test

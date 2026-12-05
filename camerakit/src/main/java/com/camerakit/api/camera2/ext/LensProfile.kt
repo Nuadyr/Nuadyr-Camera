@@ -16,6 +16,7 @@ import com.camerakit.type.LensInfo
  * @param hasFlash the lens reports a flash unit
  * @param minFocusDiopters closest focus as the characteristics give it (1 over metres), 0 for fixed focus
  * @param binned the binned readout of this lens's own sensor
+ * @param baseIso the lowest ISO of this lens's own sensitivity range, 0 when it reports none
  */
 class LensProfile(
         val physicalId: String,
@@ -26,7 +27,8 @@ class LensProfile(
         val hasOpticalStabilisation: Boolean,
         val hasFlash: Boolean,
         val minFocusDiopters: Float,
-        val binned: BinnedStream
+        val binned: BinnedStream,
+        val baseIso: Int = 0
 ) {
 
     /** The closest focus distance in metres, null for a fixed-focus lens. */

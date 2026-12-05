@@ -108,6 +108,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var zoomStops: ZoomStops = ZoomStops.SINGLE
     private var zoomRatio = ZoomStops.MAIN_RATIO
 
+    // The ISO scale of the logical camera, and the lens the detectors are currently scaled for. Each lens counts its ISO
+    // from its own lowest ISO, so the limits follow the lens that is active (see trackLowLight).
+    private var logicalIsoScale = IsoScale.UNSCALED
+    private var isoScaleLensId: String? = null
+
     // The physical lens that last reported itself active; only used to log a lens change.
     private var lastActivePhysicalId: String? = null
 
@@ -205,6 +210,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         latency.onOpenStart(SystemClock.uptimeMillis())
         val binnedStream = cameraCharacteristics.getBinnedStream()
         val isoScale = IsoScale.factor(cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower)
+        logicalIsoScale = isoScale
+        isoScaleLensId = null
         lowLightDetector.isoScale = isoScale
         dimSceneDetector.isoScale = isoScale
         Log.i("Camera2", "Low light ISO limits scaled by $isoScale")
@@ -322,6 +329,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         hysteresisIndex = -1
         pendingPhotoResize = false
         lensProfiles = emptyMap()
+        isoScaleLensId = null
         ownLensProfile = null
         lensInfo = emptyList()
         openCameraId = null
@@ -1404,15 +1412,32 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /** Feeds the metering of one preview frame to [lowLightDetector] and [dimSceneDetector]. */
     private fun trackLowLight(result: CaptureResult) {
         val exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
-        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
-        if (exposure != null && iso != null) {
-            // Some cameras add gain after the RAW readout (a percentage, 100 = none): it counts as ISO here.
+        val sensitivity = result.get(CaptureResult.SENSOR_SENSITIVITY)
+        var iso = sensitivity
+        if (exposure != null && sensitivity != null) {
+            // Some cameras add gain after the RAW readout (a percentage, 100 = none): it counts as ISO here, for the
+            // metering and for the detectors alike (before, only the shutter cap saw it).
             val boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: POST_RAW_BOOST_NONE
+            val total = (sensitivity.toLong() * boost / POST_RAW_BOOST_NONE).toInt()
             meteredExposureNs = exposure
-            meteredIso = (iso.toLong() * boost / POST_RAW_BOOST_NONE).toInt()
+            meteredIso = total
+            iso = total
         }
+        followLensIsoScale(result)
         lowLightDetector.update(iso, exposure)
         dimSceneDetector.update(iso, exposure)
+    }
+
+    /** Scales the ISO limits of the detectors for the lens the frame came from, not for the logical camera alone. */
+    private fun followLensIsoScale(result: CaptureResult) {
+        val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: return
+        if (activeId == isoScaleLensId) return
+        isoScaleLensId = activeId
+        val lensBase = lensProfiles[activeId]?.baseIso ?: 0
+        val scale = if (lensBase > 0) IsoScale.factor(lensBase) else logicalIsoScale
+        lowLightDetector.isoScale = scale
+        dimSceneDetector.isoScale = scale
+        Log.i("Camera2", "Low light ISO limits scaled by $scale for lens $activeId (lowest ISO $lensBase)")
     }
 
     /**
@@ -1490,7 +1515,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /** What the camera actually did for a still, to check against the saved photo's EXIF when a result looks soft. */
     private fun logStillResult(result: TotalCaptureResult) {
         val exposureMs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.div(1_000_000.0)
-        Log.i("Camera2", "Still: exposure=${exposureMs}ms iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} " +
+        Log.i("Camera2", "Still: lens=${result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)} " +
+                "exposure=${exposureMs}ms iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} " +
+                "boost=${result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)} " +
+                "aperture=${result.get(CaptureResult.LENS_APERTURE)} " +
                 "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)} " +
                 "nr=${result.get(CaptureResult.NOISE_REDUCTION_MODE)} edge=${result.get(CaptureResult.EDGE_MODE)} " +
                 "af=${result.get(CaptureResult.CONTROL_AF_STATE)} focus=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}")

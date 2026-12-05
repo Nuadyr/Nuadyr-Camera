@@ -12,10 +12,12 @@ object ExposureCap {
 
     /**
      * Master switch. Off leaves auto exposure in charge of every still, so the photo is metered the way the
-     * viewfinder was. On, the cap switches auto exposure off for the still and raises the ISO: a grainier photo
-     * that no longer matches the preview. Off by default for that reason.
+     * viewfinder was. On, the cap switches auto exposure off for the still and raises the ISO: a grainier photo, but
+     * a sharp one. On again because the 1x lens kept its ISO in the low hundreds and its shutter long (soft, dark or
+     * noisy stills in dim light, while the 3x lens ran at a short shutter and a high ISO). It only acts when the
+     * metered shutter is slower than [HANDHELD_SHUTTER_CAP_NS], so a lens that already shoots fast is not touched.
      */
-    const val ENABLED = false
+    const val ENABLED = true
 
     /** 1/60 s, the slowest shutter a handheld still is asked for. */
     const val HANDHELD_SHUTTER_CAP_NS = 16_666_666L

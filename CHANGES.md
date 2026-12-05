@@ -1,3 +1,19 @@
+# Nuadyr Camera – ISO on the 1x lens
+
+## Camera2 (camerakit)
+- **EXIF ISO**: `ExifPatcher` writes the capture result's ISO only when it is larger than the ISO the camera's own EXIF holds. Either source can leave out gain added after the sensor readout, so the larger value is the better one.
+- **Shutter cap on** (`ExposureCap.ENABLED = true`): the 1x lens kept a long shutter and a low ISO in dim light (soft, dark or noisy stills); a still whose metered shutter is slower than 1/60 s now goes out at 1/60 s with the ISO raised to keep the metered brightness. The 3x lens, already fast, is untouched. Set it to `false` to go back to plain auto exposure.
+- **Detectors**: `trackLowLight` feeds the ISO with the post-RAW boost included, and the ISO limits are scaled by the active lens's own lowest ISO (`LensProfile.baseIso`) instead of the logical camera's alone.
+- **Log**: the `Still:` line shows the lens, boost and aperture, and a `Low light ISO limits scaled ...` line appears on each lens change (`adb logcat -s Camera2`).
+
+## Tests
+- `ExifPatcherTest`: a larger camera ISO is kept, an equal ISO is not rewritten.
+
+## Verification
+- Not built or run here: no Android SDK or Gradle in this environment.
+
+---
+
 # Nuadyr Camera – HQ button (full-resolution main lens)
 
 ## Camera2 (camerakit)
