@@ -92,7 +92,7 @@ object JpegEncoder {
         ) ?: ExifInterface.ORIENTATION_NORMAL
         val turnDegrees = orientationDegrees(orientation)
         // The ISO the camera (or the ISO patch) wrote into the JPEG; with the lens's lowest ISO it is the shot's gain.
-        val iso = sourceExif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, NO_ISO) ?: NO_ISO
+        val iso = sourceExif?.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS, NO_ISO) ?: NO_ISO
         val isoGain = ShotPass.isoGain(iso, lowestIso)
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
