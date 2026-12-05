@@ -67,6 +67,21 @@ class LowLightDetectorTest {
     }
 
     @Test
+    fun isoScaleMovesTheIsoLimits() {
+        val detector = LowLightDetector(enterIso = 1600, exitIso = 1000, framesToSwitch = 1)
+        detector.isoScale = 0.5f
+        detector.feed(1, 800, 10_000_000L)
+        assertTrue(detector.isLowLight)
+    }
+
+    @Test
+    fun unscaledDetectorDoesNotTreatHalfTheEnterIsoAsDark() {
+        val detector = LowLightDetector(enterIso = 1600, exitIso = 1000, framesToSwitch = 1)
+        detector.feed(1, 800, 10_000_000L)
+        assertFalse(detector.isLowLight)
+    }
+
+    @Test
     fun missingMeteringChangesNothing() {
         val detector = LowLightDetector()
         detector.feed(6, 1600, null)

@@ -199,6 +199,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         latency.restore(latencyPrefs.getString(cameraId, null))
         latency.onOpenStart(SystemClock.uptimeMillis())
         val binnedStream = cameraCharacteristics.getBinnedStream()
+        val isoScale = IsoScale.factor(cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower)
+        lowLightDetector.isoScale = isoScale
+        dimSceneDetector.isoScale = isoScale
+        Log.i("Camera2", "Low light ISO limits scaled by $isoScale")
         highResolutionFailed = false
         highResolutionSize = if (facing == CameraFacing.BACK) cameraCharacteristics.getHighResolutionPhotoSize() else null
         Log.i("Camera2", "High resolution still: ${highResolutionSize?.let { "${it.width}x${it.height}" } ?: "not offered"} " +
@@ -1905,7 +1909,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
          */
         private const val STILL_AUTO_TUNING = true
 
-        /** Edge enhancement only drops to FAST when metering reaches these limits (very low light, not a dim room). */
+        /**
+         * Edge enhancement only drops to FAST when metering reaches these limits (very low light, not a dim room).
+         * The ISO limits are for a camera with a lowest ISO of IsoScale.REFERENCE_BASE_ISO and are scaled per camera.
+         */
         private const val VERY_LOW_LIGHT_ENTER_ISO = 1600
         private const val VERY_LOW_LIGHT_EXIT_ISO = 1000
         private const val VERY_LOW_LIGHT_ENTER_EXPOSURE_NS = 100_000_000L // 1/10 s
@@ -1915,6 +1922,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
          * A dim room (not very low light) already gets the lighter edge enhancement on stills: from these limits on,
          * sharpening amplifies the noise of flat surfaces more than it adds detail. Set from one measured shot: a kitchen
          * still taken at ISO 689 and 1/33 s showed heavy grain, and sat under the earlier limits (ISO 800, 1/20 s).
+         * The ISO limits are scaled per camera like the very low light ones.
          */
         private const val DIM_SCENE_ENTER_ISO = 400
         private const val DIM_SCENE_EXIT_ISO = 250

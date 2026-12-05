@@ -1,10 +1,14 @@
 package com.camerakit.api.camera2.ext
 
+import kotlin.math.roundToInt
+
 /**
  * Decides from the exposure the camera's auto-exposure picked whether the scene is dark. A scene counts as dark when
  * the sensor needs a high ISO or a long exposure. The state only flips after [framesToSwitch] frames in a row point
  * the other way, and the thresholds to enter and to leave differ (hysteresis), so the settings do not flicker when
  * the light sits near the limit.
+ *
+ * The ISO limits are multiplied by [isoScale] (see [IsoScale]), set once the camera is known.
  */
 class LowLightDetector(private val enterIso: Int = 400,
                        private val exitIso: Int = 200,
@@ -16,6 +20,10 @@ class LowLightDetector(private val enterIso: Int = 400,
     var isLowLight: Boolean = false
         private set
 
+    /** Multiplies [enterIso] and [exitIso]; [IsoScale.factor] gives it for a camera. */
+    @Volatile
+    var isoScale: Float = IsoScale.UNSCALED
+
     private var streak = 0
 
     /**
@@ -26,11 +34,13 @@ class LowLightDetector(private val enterIso: Int = 400,
     fun update(iso: Int?, exposureNs: Long?, boostActive: Boolean = false): Boolean {
         if (iso == null && exposureNs == null && !boostActive) return isLowLight
 
+        val scaledEnterIso = (enterIso * isoScale).roundToInt()
+        val scaledExitIso = (exitIso * isoScale).roundToInt()
         val dark = boostActive ||
-                (iso != null && iso >= enterIso) ||
+                (iso != null && iso >= scaledEnterIso) ||
                 (exposureNs != null && exposureNs >= enterExposureNs)
         val bright = !boostActive &&
-                (iso == null || iso <= exitIso) &&
+                (iso == null || iso <= scaledExitIso) &&
                 (exposureNs == null || exposureNs <= exitExposureNs)
 
         val wantsSwitch = if (isLowLight) bright else dark

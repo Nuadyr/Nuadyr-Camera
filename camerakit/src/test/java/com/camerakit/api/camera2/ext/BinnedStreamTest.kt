@@ -9,7 +9,7 @@ import org.junit.Test
 
 class BinnedStreamTest {
 
-    // Both reference cameras: a 50 MP Quad-Bayer sensor whose default (binned) array is 4080x3072.
+    // An example 50 MP Quad-Bayer sensor whose default (binned) array is 4080x3072.
     private val binned = BinnedStream(CameraSize(4080, 3072), CameraSize(8160, 6144))
 
     @Test

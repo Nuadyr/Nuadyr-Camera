@@ -6,7 +6,7 @@ import kotlin.math.abs
 /**
  * The one exception to the [BinnedStream] contract: the full-resolution still behind the HQ button.
  *
- * Everything else in the camera stays on the binned readout (about 12.5 MP on a 50 MP Quad-Bayer sensor). A shot taken
+ * Everything else in the camera stays on the binned readout (a quarter of the pixels on a 2x2 Quad-Bayer sensor). A shot taken
  * with HQ on and the main lens (1x) selected is read from the same sensor at its full resolution instead:
  *  1. The preview stays binned. Only the JPEG stream is configured for `SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION`, the
  *     preview stream keeps the default mode, which is the combination the ultra high resolution capability guarantees.

@@ -5,8 +5,8 @@ import com.camerakit.type.CameraSize
 /**
  * The binned readout of the sensor, and the one rule that keeps every stream on it.
  *
- * A Quad-Bayer sensor (50 MP Samsung GN9 in the Nothing Phone (4a), 50 MP Octa PD in the Pixel 10 Pro) reads out in
- * two ways: binned, where each 2x2 (or larger) pixel group becomes one pixel (about 12.5 MP, much cleaner in the
+ * A Quad-Bayer style sensor (for example a 50 MP one) reads out in
+ * two ways: binned, where each 2x2 (or larger) pixel group becomes one pixel (a quarter of the pixels for 2x2, much cleaner in the
  * dark), and at full resolution. Camera2 tells them apart by the sensor pixel mode. In the default mode the sensor
  * geometry is `SENSOR_INFO_ACTIVE_ARRAY_SIZE` (the binned array); the full-resolution array is
  * `SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION` and only exists on cameras with the ultra high resolution
