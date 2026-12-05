@@ -22,7 +22,7 @@ private const val LOG_TAG = "JpegEncoder"
 
 /**
  * The JPEG pipeline of a shot: the camera's JPEG is decoded, turned upright, run through [ShotPass]
- * (micro contrast, Poisson shot noise, 8-bit 4:2:2 chroma) and written as a JPEG again.
+ * (automatic denoise, micro contrast, 8-bit 4:2:2 chroma) and written as a JPEG again.
  *
  * The camera's own tuned JPEG is kept as the source image. The picture is turned upright first so the pass works on
  * the photo's own horizontal. The EXIF metadata is copied to the output JPEG and the orientation is reset to normal,
@@ -34,6 +34,9 @@ object JpegEncoder {
     private const val BYTES_PER_PIXEL = 4
     private const val QUALITY = 95
     private const val MID_GREY = 0.5
+
+    /** What the EXIF ISO reads as when the JPEG has none. */
+    private const val NO_ISO = 0
 
     /**
      * Up to this many pixels the picture is decoded, turned and passed as one piece (a 12 MP photo). Above it (a 50 MP
@@ -51,11 +54,11 @@ object JpegEncoder {
     /** The longest the decoder thread is waited for when a strip fails, before the decoder is released. */
     private const val DECODER_STOP_SECONDS = 10L
 
-    /** Rows read above and below a strip, so the micro contrast at its edges sees the same neighbours as in one piece. */
-    private const val STRIP_HALO_ROWS = ShotPass.MICRO_CONTRAST_RADIUS
-
-    /** Apart enough that no two strips (each uses seed + band) share a noise stream. */
-    private const val STRIP_SEED_STEP = 100_003L
+    /**
+     * Rows read above and below a strip, so the denoise and then the micro contrast at its edges see the same
+     * neighbours as in one piece (the contrast reads denoised pixels, so the two radii add up).
+     */
+    private const val STRIP_HALO_ROWS = ShotPass.DENOISE_RADIUS + ShotPass.MICRO_CONTRAST_RADIUS
 
     /** A finished JPEG. */
     class Jpeg(val bytes: ByteArray)
@@ -67,9 +70,9 @@ object JpegEncoder {
      * The upright JPEG of [jpeg], or null when it cannot be made at all (the caller then keeps the original JPEG, so a
      * shot is never lost). [jpeg] comes back as it was given.
      */
-    fun fromJpeg(jpeg: ByteArray, shotPass: Boolean = ShotPass.ENABLED): Jpeg? {
+    fun fromJpeg(jpeg: ByteArray, shotPass: Boolean = ShotPass.ENABLED, lowestIso: Int = 0): Jpeg? {
         try {
-            val encoded = encode(jpeg, shotPass) ?: return null
+            val encoded = encode(jpeg, shotPass, lowestIso) ?: return null
             return Jpeg(encoded)
         } catch (e: Exception) {
             Log.w(LOG_TAG, "The JPEG could not be processed", e)
@@ -80,7 +83,7 @@ object JpegEncoder {
         }
     }
 
-    private fun encode(jpeg: ByteArray, shotPass: Boolean): ByteArray? {
+    private fun encode(jpeg: ByteArray, shotPass: Boolean, lowestIso: Int): ByteArray? {
         // The metadata is read from memory: it is only read, so no temporary file of the whole JPEG is needed.
         val sourceExif = runCatching { ExifInterface(ByteArrayInputStream(jpeg)) }.getOrNull()
         val orientation = sourceExif?.getAttributeInt(
@@ -88,16 +91,19 @@ object JpegEncoder {
             ExifInterface.ORIENTATION_NORMAL,
         ) ?: ExifInterface.ORIENTATION_NORMAL
         val turnDegrees = orientationDegrees(orientation)
+        // The ISO the camera (or the ISO patch) wrote into the JPEG; with the lens's lowest ISO it is the shot's gain.
+        val iso = sourceExif?.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, NO_ISO) ?: NO_ISO
+        val isoGain = ShotPass.isoGain(iso, lowestIso)
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         val bitmap = (if (bounds.outWidth.toLong() * bounds.outHeight <= WHOLE_PICTURE_PIXELS) {
-            wholeBitmap(jpeg, turnDegrees, shotPass)
+            wholeBitmap(jpeg, turnDegrees, shotPass, isoGain, iso)
         } else {
             Log.i(LOG_TAG, "A ${bounds.outWidth} x ${bounds.outHeight} photo is processed in strips of $STRIP_ROWS rows")
-            stripBitmap(jpeg, bounds.outWidth, bounds.outHeight, turnDegrees, shotPass)
+            stripBitmap(jpeg, bounds.outWidth, bounds.outHeight, turnDegrees, shotPass, isoGain)
         }) ?: return null
 
         val output = File.createTempFile("nuadyr_", ".jpg")
@@ -122,11 +128,11 @@ object JpegEncoder {
     }
 
     /** The upright, passed picture, decoded and processed as one piece. The caller recycles the bitmap. */
-    private fun wholeBitmap(jpeg: ByteArray, turnDegrees: Int, shotPass: Boolean): Bitmap? {
+    private fun wholeBitmap(jpeg: ByteArray, turnDegrees: Int, shotPass: Boolean, isoGain: Float?, iso: Int): Bitmap? {
         val decoded = decode(jpeg) ?: return null
         val turned = PixelTurn.clockwise(decoded.bytes, decoded.width, decoded.height, turnDegrees)
         val pixels = turned.pixels
-        if (shotPass) applyShotPass(pixels, turned.width, turned.height)
+        if (shotPass) applyShotPass(pixels, turned.width, turned.height, isoGain, iso)
         val bitmap = Bitmap.createBitmap(turned.width, turned.height, Bitmap.Config.ARGB_8888)
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(pixels))
         return bitmap
@@ -136,11 +142,12 @@ object JpegEncoder {
      * The upright, passed picture of a photo too large to hold in one piece. The output bitmap is the only whole-picture
      * allocation (native memory, 4 bytes a pixel). The photo is read, turned and passed [STRIP_ROWS] rows of the upright
      * picture at a time, with [STRIP_HALO_ROWS] more above and below that are read but not kept, so the micro contrast
-     * at a strip's edge sees the same neighbours it would in one piece. The noise and the chroma stage only look at
-     * their own row, so the result is the pass of the whole picture; only the noise's random draws differ, as a new
-     * seed always does. The caller recycles the bitmap; null when a strip could not be made.
+     * at a strip's edge sees the same neighbours it would in one piece. The chroma stage only looks at its own row,
+     * so the result is the pass of the whole picture. The noise level is measured once, on the first strip with enough
+     * unclipped pixels, and shared by all strips (stabilised noise is the same all over a picture), so no two strips
+     * are denoised by different amounts. The caller recycles the bitmap; null when a strip could not be made.
      */
-    private fun stripBitmap(jpeg: ByteArray, sourceWidth: Int, sourceHeight: Int, turnDegrees: Int, shotPass: Boolean): Bitmap? {
+    private fun stripBitmap(jpeg: ByteArray, sourceWidth: Int, sourceHeight: Int, turnDegrees: Int, shotPass: Boolean, isoGain: Float?): Bitmap? {
         val quarterTurn = turnDegrees == 90 || turnDegrees == 270
         val width = if (quarterTurn) sourceHeight else sourceWidth
         val height = if (quarterTurn) sourceWidth else sourceHeight
@@ -152,7 +159,7 @@ object JpegEncoder {
         try {
             val canvas = Canvas(picture)
             val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-            val baseSeed = System.nanoTime()
+            var noiseSigma: Float? = null
             val strips = (height + STRIP_ROWS - 1) / STRIP_ROWS
 
             fun read(strip: Int): Future<ByteArray> = reader.submit<ByteArray> {
@@ -183,7 +190,10 @@ object JpegEncoder {
 
                 val turned = PixelTurn.clockwise(bytes, if (quarterTurn) rows else width, if (quarterTurn) width else rows, turnDegrees)
                 check(turned.width == width && turned.height == rows) { "The photo's strip came out the wrong size" }
-                if (shotPass) ShotPass.apply(turned.pixels, width, rows, ShotPass.Options(seed = baseSeed + strip * STRIP_SEED_STEP))
+                if (shotPass) {
+                    if (noiseSigma == null) noiseSigma = ShotPass.estimateNoise(turned.pixels, width, rows)
+                    ShotPass.apply(turned.pixels, width, rows, ShotPass.Options(noiseSigma = noiseSigma, isoGain = isoGain))
+                }
 
                 val kept = Bitmap.createBitmap(width, last - first, Bitmap.Config.ARGB_8888)
                 try {
@@ -272,13 +282,15 @@ object JpegEncoder {
      * the pass cannot run. It works on the upright picture, so "horizontal" in the 4:2:2 stage is the photo's own
      * horizontal.
      */
-    private fun applyShotPass(pixels: ByteArray, width: Int, height: Int) {
+    private fun applyShotPass(pixels: ByteArray, width: Int, height: Int, isoGain: Float?, iso: Int) {
         val started = SystemClock.elapsedRealtime()
-        if (!ShotPass.apply(pixels, width, height)) {
+        if (!ShotPass.apply(pixels, width, height, ShotPass.Options(isoGain = isoGain))) {
             Log.w(LOG_TAG, "The shot pass was skipped: it could not run")
             return
         }
-        Log.i(LOG_TAG, "Shot pass timing: ${SystemClock.elapsedRealtime() - started} ms for $width x $height")
+        Log.i(LOG_TAG, "Shot pass timing: ${SystemClock.elapsedRealtime() - started} ms for $width x $height, " +
+                "iso $iso, gain ${isoGain ?: "unknown"}, measured noise level ${ShotPass.lastNoiseSigma ?: "none"}, " +
+                "iso noise level ${ShotPass.lastIsoSigma ?: "none"}, denoised at ${ShotPass.lastUsedSigma ?: "none"}")
     }
 
     private fun orientationDegrees(orientation: Int): Int = when (orientation) {

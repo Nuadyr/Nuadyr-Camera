@@ -4,15 +4,16 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
 
 class ShotPassTest {
 
-    private val none = ShotPass.Options(microContrast = false, poissonNoise = false, chroma422 = false, seed = 1L)
+    private val none = ShotPass.Options(denoise = false, microContrast = false, chroma422 = false)
     private val contrastOnly = none.copy(microContrast = true)
-    private val noiseOnly = none.copy(poissonNoise = true)
+    private val denoiseOnly = none.copy(denoise = true)
     private val chromaOnly = none.copy(chroma422 = true)
 
     private fun image(width: Int, height: Int, pixel: (x: Int, y: Int) -> IntArray): ByteArray {
@@ -38,8 +39,9 @@ class ShotPassTest {
     fun theDefaultsRunEveryStageAndTheMasterSwitchIsOn() {
         assertTrue(ShotPass.ENABLED)
         val options = ShotPass.Options()
+        assertTrue(options.denoise)
         assertTrue(options.microContrast)
-        assertTrue(options.poissonNoise)
+        assertEquals(null, options.noiseSigma)
         assertTrue(options.chroma422)
     }
 
@@ -130,78 +132,233 @@ class ShotPassTest {
         assertEquals(77, single.channel(1, 0, 0, 0))
     }
 
-    // ---- Poisson noise -----------------------------------------------------------------------------------------
+    // ---- Automatic denoise -------------------------------------------------------------------------------------
 
-    @Test
-    fun poissonNoiseOfAUniformPictureHasTheValueAsMeanAndVariance() {
-        val width = 100
-        val height = 100
-        val level = 100
-        val rgba = image(width, height) { _, _ -> grey(level) }
-        assertTrue(ShotPass.apply(rgba, width, height, noiseOnly))
+    /** A small deterministic noise source (no java.util.Random state shared between tests). */
+    private class Noise(seed: Long) {
+        private val random = java.util.Random(seed)
+        fun gaussian() = random.nextGaussian()
+    }
 
-        var sum = 0.0
-        var sumSquares = 0.0
-        var count = 0
+    /** Smooth grey ramp with Gaussian noise whose spread follows the square root of the level (Poisson-like). */
+    private fun noisyRamp(width: Int, height: Int, spreadAt128: Double, seed: Long): Pair<ByteArray, ByteArray> {
+        val noise = Noise(seed)
+        val clean = image(width, height) { x, _ -> grey(50 + 150 * x / width) }
+        val noisy = clean.copyOf()
         for (i in 0 until width * height) {
+            val level = clean[i * 4].toInt() and 0xFF
+            val delta = noise.gaussian() * spreadAt128 * Math.sqrt(level / 128.0)
             for (c in 0 until 3) {
-                val v = (rgba[i * 4 + c].toInt() and 0xFF).toDouble()
-                sum += v
-                sumSquares += v * v
-                count++
+                noisy[i * 4 + c] = Math.round(level + delta).toInt().coerceIn(0, 255).toByte()
             }
         }
-        val mean = sum / count
-        val variance = sumSquares / count - mean * mean
-        assertEquals(level.toDouble(), mean, 0.5)
-        assertEquals(level.toDouble(), variance, 15.0)
+        return clean to noisy
     }
 
-    @Test
-    fun poissonNoiseSpreadGrowsWithTheValue() {
-        fun spread(level: Int): Double {
-            val rgba = image(80, 80) { _, _ -> grey(level) }
-            ShotPass.apply(rgba, 80, 80, noiseOnly)
-            val values = (0 until 80 * 80).map { (rgba[it * 4].toInt() and 0xFF).toDouble() }
-            val mean = values.average()
-            return Math.sqrt(values.map { (it - mean) * (it - mean) }.average())
+    private fun rmse(a: ByteArray, b: ByteArray, count: Int): Double {
+        var sum = 0.0
+        for (i in 0 until count) {
+            val d = (a[i * 4].toInt() and 0xFF) - (b[i * 4].toInt() and 0xFF)
+            sum += d * d
         }
-        val dim = spread(16)
-        val mid = spread(64)
-        val bright = spread(200)
-        assertTrue(dim < mid && mid < bright)
-        assertEquals(4.0, dim, 0.5)
-        assertEquals(8.0, mid, 0.8)
+        return Math.sqrt(sum / count)
     }
 
     @Test
-    fun poissonNoiseKeepsBlackBlackAndAlphaOpaqueAndStaysInRange() {
-        val rgba = image(30, 30) { x, _ -> if (x < 15) grey(0) else grey(255) }
-        assertTrue(ShotPass.apply(rgba, 30, 30, noiseOnly))
-        for (y in 0 until 30) {
-            for (x in 0 until 30) {
-                if (x < 15) {
-                    for (c in 0 until 3) assertEquals(0, rgba.channel(30, x, y, c))
-                }
-                assertEquals(255, rgba.channel(30, x, y, 3))
+    fun theNoiseLevelIsMeasuredFromTheLaplacianMedianAndFollowsTheRealNoise() {
+        // Stabilised level = spread / sqrt(128) at mid grey: 2 -> 0.18, 4 -> 0.35, 8 -> 0.71.
+        for ((spread, expected) in listOf(2.0 to 0.177, 4.0 to 0.354, 8.0 to 0.707)) {
+            val (_, noisy) = noisyRamp(200, 150, spread, 3L)
+            val level = ShotPass.estimateNoise(noisy, 200, 150)!!.toDouble()
+            assertEquals(expected, level, expected * 0.15)
+        }
+    }
+
+    @Test
+    fun edgesAndTextureDoNotInflateTheMeasuredLevel() {
+        val (_, plain) = noisyRamp(200, 150, 4.0, 5L)
+        val busy = plain.copyOf()
+        for (y in 0 until 150) for (x in 0 until 200) {
+            // A sparse hard vertical line on top of the noise: strong responses, but only a few of them.
+            if (x % 40 == 0) for (c in 0 until 3) {
+                busy[(y * 200 + x) * 4 + c] = ((busy[(y * 200 + x) * 4 + c].toInt() and 0xFF) + 60).coerceIn(0, 255).toByte()
             }
         }
-        // 255 is cut off, never wrapped to something small: the bright half stays bright.
-        var bright = 0.0
-        var n = 0
-        for (y in 0 until 30) for (x in 15 until 30) { bright += rgba.channel(30, x, y, 0); n++ }
-        assertTrue(bright / n > 235)
+        val a = ShotPass.estimateNoise(plain, 200, 150)!!.toDouble()
+        val b = ShotPass.estimateNoise(busy, 200, 150)!!.toDouble()
+        assertEquals(a, b, a * 0.1)
     }
 
     @Test
-    fun theSameSeedGivesTheSamePictureAndAnotherSeedAnotherOne() {
-        fun run(seed: Long): ByteArray {
-            val rgba = image(32, 32) { x, y -> grey(40 + x + y) }
-            ShotPass.apply(rgba, 32, 32, noiseOnly.copy(seed = seed))
-            return rgba
+    fun aPictureWithNothingToMeasureHasNoLevelAndIsLeftAlone() {
+        val white = image(40, 40) { _, _ -> grey(255) }
+        val before = white.copyOf()
+        assertEquals(null, ShotPass.estimateNoise(white, 40, 40))
+        assertTrue(ShotPass.apply(white, 40, 40, denoiseOnly))
+        assertArrayEquals(before, white)
+        assertEquals(null, ShotPass.estimateNoise(ByteArray(2 * 2 * 4), 2, 2))
+    }
+
+    @Test
+    fun aCleanPictureIsNotTouched() {
+        val clean = image(60, 40) { x, y -> grey(40 + x + y) }
+        val before = clean.copyOf()
+        assertTrue(ShotPass.apply(clean, 60, 40, denoiseOnly))
+        assertArrayEquals(before, clean)
+    }
+
+    @Test
+    fun theStrengthRisesWithTheMeasuredLevelAndIsCapped() {
+        assertEquals(0f, ShotPass.denoiseAmount(0f), 0f)
+        assertEquals(0f, ShotPass.denoiseAmount(ShotPass.CLEAN_SIGMA), 0f)
+        val mid = ShotPass.denoiseAmount((ShotPass.CLEAN_SIGMA + ShotPass.FULL_SIGMA) / 2)
+        assertTrue(mid > 0f && mid < ShotPass.DENOISE_MAX_AMOUNT)
+        assertEquals(ShotPass.DENOISE_MAX_AMOUNT, ShotPass.denoiseAmount(ShotPass.FULL_SIGMA), 1e-6f)
+        assertEquals(ShotPass.DENOISE_MAX_AMOUNT, ShotPass.denoiseAmount(5f), 1e-6f)
+    }
+
+    @Test
+    fun aNoisyPictureComesOutCloserToTheCleanOneOnEveryTone() {
+        val (clean, noisy) = noisyRamp(200, 150, 6.0, 9L)
+        val out = noisy.copyOf()
+        assertTrue(ShotPass.apply(out, 200, 150, denoiseOnly))
+        assertTrue(rmse(clean, out, 200 * 150) < rmse(clean, noisy, 200 * 150) * 0.7)
+        // Both a dark and a bright column improve, so the model is not tuned to one tone.
+        for (x in listOf(20, 180)) {
+            var before = 0.0
+            var after = 0.0
+            for (y in 0 until 150) {
+                val c = clean.channel(200, x, y, 0)
+                before += Math.pow((noisy.channel(200, x, y, 0) - c).toDouble(), 2.0)
+                after += Math.pow((out.channel(200, x, y, 0) - c).toDouble(), 2.0)
+            }
+            assertTrue(after < before)
         }
-        assertArrayEquals(run(7L), run(7L))
-        assertFalse(run(7L).contentEquals(run(8L)))
+    }
+
+    @Test
+    fun aHardEdgeKeepsItsStepWhileTheNoiseOnEachSideIsReduced() {
+        val noise = Noise(11L)
+        val width = 120
+        val height = 80
+        val rgba = image(width, height) { x, _ -> grey(if (x < 60) 60 else 190) }
+        for (i in 0 until width * height) {
+            val d = Math.round(noise.gaussian() * 6.0).toInt()
+            for (c in 0 until 3) rgba[i * 4 + c] = ((rgba[i * 4 + c].toInt() and 0xFF) + d).coerceIn(0, 255).toByte()
+        }
+        assertTrue(ShotPass.apply(rgba, width, height, denoiseOnly))
+        var left = 0.0
+        var right = 0.0
+        for (y in 10 until 70) {
+            left += rgba.channel(width, 56, y, 0)
+            right += rgba.channel(width, 63, y, 0)
+        }
+        // Next to the edge, neither side is pulled toward the other.
+        assertEquals(60.0, left / 60, 4.0)
+        assertEquals(190.0, right / 60, 4.0)
+    }
+
+    @Test
+    fun aFinePatternMuchStrongerThanTheNoiseSurvives() {
+        val (_, noisy) = noisyRamp(200, 150, 3.0, 13L)
+        for (y in 0 until 150) for (x in 0 until 200) {
+            if (y / 2 % 2 == 0) for (c in 0 until 3) {
+                noisy[(y * 200 + x) * 4 + c] = ((noisy[(y * 200 + x) * 4 + c].toInt() and 0xFF) + 40).coerceIn(0, 255).toByte()
+            }
+        }
+        val out = noisy.copyOf()
+        ShotPass.apply(out, 200, 150, denoiseOnly)
+        var lines = 0.0
+        var gaps = 0.0
+        for (y in 20 until 130) for (x in 20 until 180) {
+            if (y / 2 % 2 == 0) lines += out.channel(200, x, y, 0) else gaps += out.channel(200, x, y, 0)
+        }
+        // About half of the 40 level pattern is left on a smooth ramp: it is detail, not noise.
+        assertTrue((lines - gaps) / (110 * 160 / 2.0) > 15.0)
+    }
+
+    @Test
+    fun aGivenLevelIsUsedAsIsAndTheSameInputAlwaysGivesTheSameOutput() {
+        val (_, noisy) = noisyRamp(100, 80, 6.0, 17L)
+        val first = noisy.copyOf()
+        val second = noisy.copyOf()
+        ShotPass.apply(first, 100, 80, denoiseOnly)
+        ShotPass.apply(second, 100, 80, denoiseOnly)
+        assertArrayEquals(first, second)
+
+        val measured = ShotPass.estimateNoise(noisy, 100, 80)
+        val shared = noisy.copyOf()
+        ShotPass.apply(shared, 100, 80, denoiseOnly.copy(noiseSigma = measured))
+        assertArrayEquals(first, shared)
+
+        val off = noisy.copyOf()
+        ShotPass.apply(off, 100, 80, denoiseOnly.copy(noiseSigma = 0f))
+        assertArrayEquals(noisy, off)
+    }
+
+    @Test
+    fun theGainIsTheShotsIsoOverTheLowestIsoOfItsLensAndUnknownWhenEitherIsMissing() {
+        assertEquals(8.8f, ShotPass.isoGain(880, 100)!!, 1e-4f)
+        assertEquals(17.6f, ShotPass.isoGain(880, 50)!!, 1e-4f)
+        assertNull(ShotPass.isoGain(0, 100))
+        assertNull(ShotPass.isoGain(880, 0))
+        assertNull(ShotPass.isoGain(-1, 100))
+    }
+
+    @Test
+    fun theIsoLevelIsCleanAtGainOneGrowsWithTheSquareRootAndIsCapped() {
+        assertEquals(ShotPass.CLEAN_SIGMA, ShotPass.isoNoiseSigma(1f)!!, 1e-6f)
+        assertEquals(ShotPass.CLEAN_SIGMA * 2f, ShotPass.isoNoiseSigma(4f)!!, 1e-6f)
+        assertEquals(ShotPass.MAX_SIGMA, ShotPass.isoNoiseSigma(1_000_000f)!!, 0f)
+        assertNull(ShotPass.isoNoiseSigma(0f))
+        assertNull(ShotPass.isoNoiseSigma(Float.NaN))
+        assertNull(ShotPass.isoNoiseSigma(Float.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun theLevelUsedIsTheLargerOfTheMeasuredAndTheIsoLevel() {
+        assertEquals(0.3f, ShotPass.usedSigma(0.3f, 0.1f)!!, 0f)
+        assertEquals(0.3f, ShotPass.usedSigma(0.1f, 0.3f)!!, 0f)
+        assertEquals(0.1f, ShotPass.usedSigma(0.1f, null)!!, 0f)
+        assertEquals(0.3f, ShotPass.usedSigma(null, 0.3f)!!, 0f)
+        assertNull(ShotPass.usedSigma(null, null))
+    }
+
+    @Test
+    fun aHighIsoDenoisesAPictureThatMeasuresCleanAndALowIsoLeavesItAlone() {
+        val (_, quiet) = noisyRamp(200, 150, 0.4, 23L)
+        assertTrue(ShotPass.estimateNoise(quiet, 200, 150)!! <= ShotPass.CLEAN_SIGMA)
+
+        val withoutIso = quiet.copyOf()
+        ShotPass.apply(withoutIso, 200, 150, denoiseOnly)
+        assertArrayEquals(quiet, withoutIso)
+
+        val lowIso = quiet.copyOf()
+        ShotPass.apply(lowIso, 200, 150, denoiseOnly.copy(isoGain = 1f))
+        assertArrayEquals(quiet, lowIso)
+
+        val highIso = quiet.copyOf()
+        ShotPass.apply(highIso, 200, 150, denoiseOnly.copy(isoGain = 16f))
+        assertNotEquals(quiet.toList(), highIso.toList())
+        assertEquals(ShotPass.CLEAN_SIGMA * 4f, ShotPass.lastIsoSigma!!, 1e-6f)
+        assertEquals(ShotPass.lastIsoSigma!!, ShotPass.lastUsedSigma!!, 0f)
+    }
+
+    @Test
+    fun aNoisierPictureThanItsIsoSaysIsDenoisedAtTheMeasuredLevel() {
+        val (_, noisy) = noisyRamp(200, 150, 8.0, 29L)
+        ShotPass.apply(noisy.copyOf(), 200, 150, denoiseOnly.copy(isoGain = 1f))
+        assertEquals(ShotPass.lastNoiseSigma!!, ShotPass.lastUsedSigma!!, 0f)
+        assertTrue(ShotPass.lastNoiseSigma!! > ShotPass.lastIsoSigma!!)
+    }
+
+    @Test
+    fun denoiseKeepsAlphaOpaqueAndBlackBlack() {
+        val (_, noisy) = noisyRamp(60, 40, 8.0, 19L)
+        for (y in 0 until 40) for (x in 0 until 10) for (c in 0 until 3) noisy[(y * 60 + x) * 4 + c] = 0
+        assertTrue(ShotPass.apply(noisy, 60, 40, denoiseOnly))
+        for (y in 0 until 40) for (x in 0 until 60) assertEquals(255, noisy.channel(60, x, y, 3))
+        for (y in 0 until 40) for (x in 0 until 6) for (c in 0 until 3) assertEquals(0, noisy.channel(60, x, y, c))
     }
 
     // ---- 4:2:2 chroma ------------------------------------------------------------------------------------------
@@ -274,7 +431,7 @@ class ShotPassTest {
         val width = 257
         val height = 193
         val rgba = image(width, height) { x, y -> intArrayOf((x * 3) and 0xFF, (y * 5) and 0xFF, (x + y) and 0xFF) }
-        assertTrue(ShotPass.apply(rgba, width, height, ShotPass.Options(seed = 42L)))
+        assertTrue(ShotPass.apply(rgba, width, height, ShotPass.Options()))
         for (i in 0 until width * height) assertEquals(255, rgba[i * 4 + 3].toInt() and 0xFF)
         assertNotEquals(0, rgba.count { it.toInt() != 0 })
     }
@@ -331,10 +488,10 @@ class ShotPassTest {
     }
 
     @Test
-    fun theNoiseOfASeedDoesNotDependOnHowTheBandsAreScheduled() {
+    fun theOutputDoesNotDependOnHowTheBandsAreScheduled() {
         fun run(): ByteArray {
             val rgba = image(16, 200) { x, y -> grey(30 + (x + y) % 200) }
-            ShotPass.apply(rgba, 16, 200, ShotPass.Options(seed = 99L))
+            ShotPass.apply(rgba, 16, 200, ShotPass.Options())
             return rgba
         }
         assertArrayEquals(run(), run())

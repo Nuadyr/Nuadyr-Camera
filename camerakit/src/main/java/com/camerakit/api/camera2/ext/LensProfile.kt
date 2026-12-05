@@ -77,7 +77,8 @@ object LensInfoBuilder {
                     flash = flashByLens[index],
                     closestFocusMetres = lens?.closestFocusMetres,
                     photoSize = photoSize(lens),
-                    switchDownRatio = if (index == 0) null else stops.downRatios.getOrNull(index))
+                    switchDownRatio = if (index == 0) null else stops.downRatios.getOrNull(index),
+                    lowestIso = lens?.baseIso ?: 0)
         }
     }
 

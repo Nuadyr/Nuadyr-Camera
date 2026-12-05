@@ -96,3 +96,26 @@ Output differences: the micro contrast can differ from before by one level on a 
 - Removed the "License" section of `nuadyr-theme/README.md`, the Apache-2.0 line in the root `README.md`, the entry in `THIRD_PARTY_NOTICES.md` (the modules are first-party), and the Apache-2.0 mentions in `docs/TECHNICAL.md`.
 - Removed the `licenses { }` block from the shared POM metadata in `gradle/nuadyr-publishing.gradle.kts`, so no published POM names a licence.
 - The modules are local modules of the repository and carry no licence of their own.
+
+---
+
+# Nuadyr Camera – automatic denoise instead of added noise
+
+- **Cause of the grain**: the per-shot pass had a stage that *added* Poisson noise to every photo (about 16 levels of spread in bright areas), whatever the ISO.
+- **Replaced by an automatic denoise** (`ShotPass`), run on every shot with nothing to set: noise model (Poisson, Anscombe transform), noise level (median of a Laplacian histogram, clipped pixels skipped), weights (luma-guided bilateral filter, range scaled by the measured level) and strength (0 for a clean photo, rising to 0.9 as the level goes from 0.08 to 0.35). `ShotPass.estimateNoise` exposes the measurement; the log line of the pass shows it.
+- It runs before the micro contrast. `Options` lost `poissonNoise` and `seed` (no random numbers are used any more) and gained `denoise` and `noiseSigma`.
+- `JpegEncoder`: strips (photos above 24 MP) share one noise level measured on the first usable strip, and the strip halo is now `DENOISE_RADIUS + MICRO_CONTRAST_RADIUS`.
+- `ShotPassTest`: the Poisson tests are replaced by tests of the estimate (follows the real noise, not inflated by edges, none for a clipped picture), the strength ramp, edge and fine-detail preservation, determinism and a shared level.
+- Verification: `ShotPass` and its test class were compiled with the Kotlin 2.0.21 compiler and run on the JVM (26 tests, 0 failed, against a minimal stand-in for JUnit). The Android app and `JpegEncoder` were not built: no Android SDK in this environment.
+
+---
+
+# Nuadyr Camera – denoise measured per shot and per ISO
+
+- **Before**: the automatic denoise went by the measured noise alone, so a smooth, high-ISO shot (the camera's own noise reduction leaves blotchy noise the measurement under-reads) could be denoised too little.
+- **Now**: the level is the larger of the measured one and the one the ISO expects. Gain = the shot's EXIF ISO over its lens's own lowest ISO (`LensInfo.lowestIso`, `ShotPass.isoGain`), so it is comparable between phones and lenses. Expected level = `CLEAN_SIGMA * sqrt(gain)` (`ShotPass.isoNoiseSigma`): clean at gain 1, full strength at about gain 19 (`FULL_SIGMA` over `CLEAN_SIGMA`, squared). No new tuning constant: both ends are the existing ones.
+- **Plumbing**: `LensInfo.lowestIso` (from `LensProfile.baseIso`), `Shot.Jpeg.lowestIso` (read from the lens on screen at the tap), `PhotoStore` and `JpegEncoder.fromJpeg(lowestIso)`; `JpegEncoder` reads the ISO from the JPEG's EXIF. `ShotPass.Options` gained `isoGain`; strips share it with the measured level.
+- **Unknown ISO**: no EXIF ISO or no lowest ISO (a shot saved by the recovery after the app was killed has none) means the measurement alone, as before.
+- **Log**: the `Shot pass timing` line shows `iso`, `gain`, the measured level, the ISO level and the level it denoised at (`adb logcat -s JpegEncoder`). Use it to tune: one shot per ISO, compare the saved crop.
+- **Tests**: `ShotPassTest` (gain, ISO level, larger-of rule, a quiet picture denoised only at a high ISO, a noisy one at its measured level), `LensInfoBuilderTest` (lowest ISO per stop).
+- **Verification**: `ShotPass`, `LensInfo`, `LensProfile` and both test classes were compiled with the Kotlin 2.0.21 compiler and run on the JVM (31 + 13 tests, 0 failed, against a minimal stand-in for JUnit). The Android app (`CameraController`, `PhotoStore`, `JpegEncoder`, `Shot`) was not built: no Android SDK in this environment.

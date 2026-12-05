@@ -327,6 +327,8 @@ class CameraController(private val context: Context) {
     suspend fun capture(): Shot? = withTimeoutOrNull(CAPTURE_TIMEOUT_MILLIS) {
         val stamp = PhotoStore.newStamp()
         shotStamp = stamp
+        // Read at the tap: the lens that takes the shot is the one on screen now.
+        val lowestIso = currentLens?.lowestIso ?: 0
         val started = SystemClock.elapsedRealtime()
         suspendCancellableCoroutine<Shot?> { continuation ->
             awaitedShot = continuation
@@ -336,7 +338,7 @@ class CameraController(private val context: Context) {
                 // A failed shot (null) ends the wait too, whichever kind it was. It resumes its own wait only, so a
                 // late callback of an earlier shot cannot end this one.
                 if (awaitedShot === continuation) awaitedShot = null
-                if (continuation.isActive) continuation.resume(jpeg?.let { Shot.Jpeg(it) })
+                if (continuation.isActive) continuation.resume(jpeg?.let { Shot.Jpeg(it, lowestIso) })
             }
         }
     }

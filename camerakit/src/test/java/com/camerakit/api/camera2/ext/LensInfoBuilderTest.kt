@@ -15,8 +15,9 @@ class LensInfoBuilderTest {
             ois: Boolean = false,
             flash: Boolean = true,
             minFocus: Float = 10f,
-            readout: CameraSize = CameraSize(4080, 3072)
-    ) = LensProfile(id, focal, focal * 5f, 6.4f, 4.8f, ois, flash, minFocus, BinnedStream(readout))
+            readout: CameraSize = CameraSize(4080, 3072),
+            baseIso: Int = 0
+    ) = LensProfile(id, focal, focal * 5f, 6.4f, 4.8f, ois, flash, minFocus, BinnedStream(readout), baseIso)
 
     private val stops = ZoomStops(listOf(0.5f, 1f, 3.5f), listOf("2", "0", "3")).withDownRatio(2, 3.3f)
 
@@ -51,6 +52,16 @@ class LensInfoBuilderTest {
         assertEquals(0.03f, lenses[0].closestFocusMetres!!, 0.001f)
         assertEquals(0.1f, lenses[1].closestFocusMetres!!, 0.001f)
         assertEquals(0.4f, lenses[2].closestFocusMetres!!, 0.001f)
+    }
+
+    @Test
+    fun everyStopCarriesTheLowestIsoOfItsOwnLensAndZeroWhenItIsUnknown() {
+        val withIso = mapOf(
+                "2" to lens("2", baseIso = 50),
+                "0" to lens("0", baseIso = 100),
+                "3" to lens("3"))
+
+        assertEquals(listOf(50, 100, 0), build(profiles = withIso).map { it.lowestIso })
     }
 
     @Test

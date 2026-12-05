@@ -18,7 +18,7 @@ Requires **Android 15 (API 35) or newer**.
 
 - **True optical zoom**: one button per physical lens (for example 0.5×, 1×, 3×) and a pinch that jumps between lenses with a haptic tick. Zoom never rests between lenses, so it is never a blurry sensor crop.
 - **JPEG from every lens**: each lens (ultrawide, main, telephoto) takes the shot as the camera's own tuned JPEG, made from the lens in use, and it is saved as a JPEG. The picture is turned upright and the per-shot pass below is applied before it is written; the EXIF of the camera's JPEG is copied across, with the orientation set to normal.
-- **Per-shot pass**: every photo gets a micro contrast pass (a small boost of fine local detail), Poisson shot noise (each red, green and blue value I becomes a random draw from Poisson(I), so the grain is stronger in bright areas) and 8-bit 4:2:2 chroma (colour at half the horizontal resolution of brightness). The picture is turned upright first, so the pass works on the photo's own horizontal.
+- **Per-shot pass**: every photo is cleaned and finished automatically. Its noise is measured first (Poisson model, Anscombe transform, median of a Laplacian histogram) and a luma-guided edge-preserving filter is applied at a strength set by that measurement, so a clean daylight photo is left alone and a noisy one is cleaned. Then a micro contrast pass (a small boost of fine local detail) and 8-bit 4:2:2 chroma (colour at half the horizontal resolution of brightness). The picture is turned upright first, so the pass works on the photo's own horizontal.
 - **Instant thumbnail**: the moment the camera has the shot, a thumbnail flies into the corner of the viewfinder and the shutter is free again. A spinner on it (with a count when several photos are queued) shows the photo is still being saved; tap it once it is done to open the photo in your gallery.
 - **A shot is never lost in the background**: the camera's JPEG is copied to the app's private storage first, then processed and saved to Pictures, and the copy is deleted afterwards. If the app is closed or killed mid-save, the photo is saved the next time the app starts.
 - **Low light assist**: in very dark scenes the shot keeps the sharpest of three frames. It does not wait for autofocus or for a steady hand, and the assist itself alters no pixel.
@@ -67,7 +67,7 @@ Every module sets API 35 (Android 15) as its minimum.
 Optical only. The app asks the camera for exact lens stops and never for a cropped ratio in between.
 
 ### Does it process or beautify photos?
-Yes, a little. Every photo goes through the per-shot pass: micro contrast, Poisson shot noise and 8-bit 4:2:2 chroma, in that order, and is saved as a JPEG (quality 95). There is no setting for it; `ShotPass.ENABLED` in the source switches it off. If the pass cannot run, the photo is saved from its unprocessed pixels, and if the photo cannot be processed at all, the camera's own JPEG is saved unchanged, so a shot is never lost.
+Yes, a little. Every photo goes through the per-shot pass: automatic denoise (measured per shot, so a clean photo is not touched), micro contrast and 8-bit 4:2:2 chroma, in that order, and is saved as a JPEG (quality 95). There is no setting for it; `ShotPass.ENABLED` in the source switches it off. If the pass cannot run, the photo is saved from its unprocessed pixels, and if the photo cannot be processed at all, the camera's own JPEG is saved unchanged, so a shot is never lost.
 
 ### Where are my photos?
 In `Pictures/Nuadyr Camera`, visible in any gallery app.

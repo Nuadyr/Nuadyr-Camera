@@ -30,11 +30,11 @@ object PhotoStore {
      */
     @Throws(IOException::class)
     fun save(context: Context, shot: Shot, shotStamp: String = newStamp()): Uri = when (shot) {
-        is Shot.Jpeg -> saveJpegShot(context, shot.bytes, shotStamp)
+        is Shot.Jpeg -> saveJpegShot(context, shot.bytes, shot.lowestIso, shotStamp)
     }
 
-    private fun saveJpegShot(context: Context, jpeg: ByteArray, shotStamp: String): Uri {
-        val processed = JpegEncoder.fromJpeg(jpeg)?.bytes ?: jpeg
+    private fun saveJpegShot(context: Context, jpeg: ByteArray, lowestIso: Int, shotStamp: String): Uri {
+        val processed = JpegEncoder.fromJpeg(jpeg, lowestIso = lowestIso)?.bytes ?: jpeg
         return write(context, processed, "Nuadyr_$shotStamp.jpg", MIME_JPEG)
     }
 

@@ -16,6 +16,8 @@ package com.camerakit.type
  * @param photoSize the JPEG size taken on this lens, null until the app has asked for a photo size
  * @param switchDownRatio the zoom ratio at which the camera moves from this lens back to the next wider one when the
  *     ratio falls; null when it was not measured. Never above [zoomRatio]; below it when the camera has hysteresis.
+ * @param lowestIso the lowest ISO of this lens's own sensitivity range, 0 when it reports none. A shot's ISO over this
+ *     is its gain, the same on every phone (see [com.camerakit.api.camera2.ext.ShotPass.Options.isoGain])
  */
 data class LensInfo(
         val zoomRatio: Float,
@@ -27,7 +29,8 @@ data class LensInfo(
         val flash: Boolean = false,
         val closestFocusMetres: Float? = null,
         val photoSize: CameraSize? = null,
-        val switchDownRatio: Float? = null
+        val switchDownRatio: Float? = null,
+        val lowestIso: Int = 0
 ) {
 
     /** The field of view of a frame with [aspectRatio] (width over height), null when the sensor or focal length is unknown. */
