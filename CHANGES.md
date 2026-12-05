@@ -18,7 +18,16 @@
 - **P9 not changed**: sessions only offer the sizes of the logical camera's stream map, which is the only size list there is; the per-lens pick already limits to each lens's own readout.
 - **Constants**: `POST_RAW_BOOST_NONE` and `FULL_FRAME_DIAGONAL_MM` are defined once; the aspect and area tolerances live in `SizeTolerance`.
 
+## Remaining work from the review
+- **N2**: the detectors get the boosted ISO whenever the camera reports a sensitivity, even when the exposure time is missing from the result (the metering still needs both).
+- **N1**: a lens change rescales both detectors through `LowLightDetector.rescale`, which keeps the state but restarts the run of frames counted toward a switch.
+- **P11**: a still whose ISO is above 65535 is logged (`StillMetadataBuilder.isClipped`, `totalIso`) so a cut EXIF value is visible.
+- **N3**: `ExifPatcher.Report` also carries `kept` (the camera's larger ISO was kept) and `skipped` (the tag exists in a shape that is not rewritten); both are logged.
+- **N6**: the `Still:` log line leaves out the lens when the camera reports none and the boost when it is 100.
+- N5 (debug toggle) not added: the cap is a single constant (`ExposureCap.ENABLED`).
+
 ## Tests
+- `LowLightDetectorTest` (rescale), `StillMetadataTest` (clip), `ExposureCapTest` (boosted metering), `ExifPatcherTest` (kept, missing).
 - `ExifPatcherTest`: a larger camera ISO is kept, an equal ISO is not rewritten.
 - `ExposureCapTest`: gives up when the shutter or the ISO range cannot hold the brightness. `IsoScaleTest`: LEGACY and clamp. `LensPhotoSizeTest`: the target stays when no size of its ratio fits.
 

@@ -71,4 +71,20 @@ class ExposureCapTest {
     fun givesUpWhenTheIsoWouldFallBelowTheRange() {
         assertNull(ExposureCap.plan(33_333_333L, 20, cap, 50, isoMax, expMin, expMax))
     }
+
+    @Test
+    fun boostedMeteredIsoBeyondTheAnalogRangeKeepsAutoExposure() {
+        // Metered with a post-RAW boost: holding the brightness at ISO 6400 needs 100 ms, longer than the 50 ms AE
+        // metered, so any plan is darker or more blurred than AE and the cap stands down.
+        assertNull(plan(exposureNs = 50_000_000L, iso = 12_800, isoMax = 6400))
+    }
+
+    @Test
+    fun boostedMeteringDrivesTheOrdinaryTradeWhenTheAnalogRangeCanPayForIt() {
+        val result = plan(exposureNs = 33_333_333L, iso = 800)
+        assertNotNull(result)
+        result!!
+        assertEquals(cap, result.exposureNs)
+        assertTrue(result.iso in 1600..1601)
+    }
 }

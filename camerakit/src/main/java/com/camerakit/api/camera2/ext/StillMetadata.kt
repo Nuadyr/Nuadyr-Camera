@@ -31,12 +31,19 @@ object StillMetadataBuilder {
      * The ISO of a still: [sensitivity] (the analogue gain the sensor ran at) times the post-RAW boost. Null when the
      * camera reported no sensitivity. A missing boost means none.
      */
-    fun iso(sensitivity: Int?, postRawBoost: Int?): Int? {
+    fun iso(sensitivity: Int?, postRawBoost: Int?): Int? =
+            totalIso(sensitivity, postRawBoost)?.coerceIn(1L, MAX_EXIF_ISO.toLong())?.toInt()
+
+    /** The ISO before the EXIF limit is applied; null when the camera reported no sensitivity. */
+    fun totalIso(sensitivity: Int?, postRawBoost: Int?): Long? {
         if (sensitivity == null || sensitivity <= 0) return null
         val boost = if (postRawBoost == null || postRawBoost <= 0) POST_RAW_BOOST_NONE else postRawBoost
-        val total = sensitivity.toLong() * boost / POST_RAW_BOOST_NONE
-        return total.coerceIn(1L, MAX_EXIF_ISO.toLong()).toInt()
+        return sensitivity.toLong() * boost / POST_RAW_BOOST_NONE
     }
+
+    /** True when [iso] had to be cut to fit the EXIF tag, so the saved value is lower than the real one. */
+    fun isClipped(sensitivity: Int?, postRawBoost: Int?): Boolean =
+            (totalIso(sensitivity, postRawBoost) ?: 0L) > MAX_EXIF_ISO
 
     /**
      * The 35 mm equivalent focal length of a still, rounded (never cut off).

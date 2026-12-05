@@ -88,4 +88,17 @@ class LowLightDetectorTest {
         detector.feed(30, null, null)
         assertTrue(detector.isLowLight)
     }
+
+    @Test
+    fun rescalingKeepsTheStateButRestartsTheRunOfFrames() {
+        val detector = LowLightDetector(framesToSwitch = 6)
+        detector.feed(5, 1600, 10_000_000L)
+        detector.rescale(2f)
+        detector.feed(1, 1600, 10_000_000L)
+        assertFalse(detector.isLowLight)
+        detector.feed(6, 3200, 10_000_000L)
+        assertTrue(detector.isLowLight)
+        detector.rescale(1f)
+        assertTrue(detector.isLowLight)
+    }
 }

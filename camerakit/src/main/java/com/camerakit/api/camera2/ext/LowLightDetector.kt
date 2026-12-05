@@ -56,6 +56,17 @@ class LowLightDetector(private val enterIso: Int = 400,
         return isLowLight
     }
 
+    /**
+     * Moves the ISO limits to [scale] (another lens counts its ISO from its own base). The state is kept, but the run
+     * of frames counted toward a switch was measured against the old limits and starts again.
+     */
+    @Synchronized
+    fun rescale(scale: Float) {
+        if (scale == isoScale) return
+        isoScale = scale
+        streak = 0
+    }
+
     @Synchronized
     fun reset() {
         isLowLight = false

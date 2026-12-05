@@ -58,4 +58,11 @@ class StillMetadataTest {
         assertNull(StillMetadataBuilder.equivalent(5.9f, 5.9f, 0f, 1f, 1f))
         assertNull(StillMetadataBuilder.equivalent(5.9f, 0f, 24f, 1f, 1f))
     }
+
+    @Test
+    fun aClippedIsoIsReported() {
+        assertEquals(true, StillMetadataBuilder.isClipped(60000, 400))
+        assertEquals(false, StillMetadataBuilder.isClipped(817, 200))
+        assertEquals(240000L, StillMetadataBuilder.totalIso(60000, 400))
+    }
 }

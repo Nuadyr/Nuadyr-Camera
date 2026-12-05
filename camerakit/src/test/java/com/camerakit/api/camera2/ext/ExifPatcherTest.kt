@@ -77,6 +77,7 @@ class ExifPatcherTest {
             val data = jpeg(order)
             val report = ExifPatcher.patch(data, 300, null, null)
             assertTrue(report.patched.isEmpty())
+            assertEquals(setOf(ExifPatcher.ISO), report.kept)
             assertEquals(1687, valueOf(data, order, 0x8827))
         }
     }
@@ -102,6 +103,7 @@ class ExifPatcherTest {
         val before = data.copyOf()
         val report = ExifPatcher.patch(data, 817, null, null)
         assertTrue(report.patched.isEmpty())
+        assertEquals(setOf(ExifPatcher.ISO), report.missing)
         assertArrayEquals(before, data)
     }
 
