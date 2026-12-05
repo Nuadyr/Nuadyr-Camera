@@ -127,6 +127,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private var precaptureStartedAt = 0L
     private var precaptureSawSearching = false
 
+    /** AE state of the latest preview frame; null before the first frame or when the camera reports none. */
+    @Volatile private var lastAeState: Int? = null
+
     // The throwaway still that warms up the JPEG pipeline (see JpegWarmup). A shot pressed while it runs waits for it.
     private val jpegWarmup = JpegWarmup()
     private var framesSinceSession = 0
@@ -1009,10 +1012,20 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         // Autofocus is neither locked nor waited for: continuous AF keeps running, and the still goes out as soon as
         // the rear camera has metered the exposure, or at once on the front camera.
-        if (cameraFacing == CameraFacing.BACK) {
+        if (cameraFacing == CameraFacing.BACK && needsPrecapture()) {
             runPreCaptureSequence()
         } else {
             captureStillPicture()
+        }
+    }
+
+    /** The pre-capture earns its wait only when the flash will fire or exposure is still moving. */
+    private fun needsPrecapture(): Boolean {
+        if (effectiveFlash() == CameraFlash.ON) return true
+        return when (lastAeState) {
+            CaptureResult.CONTROL_AE_STATE_CONVERGED,
+            CaptureResult.CONTROL_AE_STATE_LOCKED -> false
+            else -> true
         }
     }
 
@@ -1792,6 +1805,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
 
         private fun process(result: CaptureResult) {
+            lastAeState = result.get(CaptureResult.CONTROL_AE_STATE)
             reportFocus(result)
             trackLowLight(result)
             logActiveLens(result)
