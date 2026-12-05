@@ -13,6 +13,10 @@ import com.camerakit.api.camera2.ext.ShotPass
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 private const val LOG_TAG = "JpegEncoder"
 
@@ -37,8 +41,15 @@ object JpegEncoder {
      */
     private const val WHOLE_PICTURE_PIXELS = 24_000_000L
 
-    /** Rows of the upright picture a strip finishes. Small enough that a strip of a 50 MP photo is a few tens of MB. */
-    private const val STRIP_ROWS = 512
+    /**
+     * Rows of the upright picture a strip finishes. Every strip is a region decode that reads the JPEG's compressed
+     * data from the top, so fewer, taller strips cost less decoding. A strip of a 50 MP photo is about 35 MB of bytes,
+     * and the next one is decoded while this one is processed, so about 170 MB of heap at the peak.
+     */
+    private const val STRIP_ROWS = 1024
+
+    /** The longest the decoder thread is waited for when a strip fails, before the decoder is released. */
+    private const val DECODER_STOP_SECONDS = 10L
 
     /** Rows read above and below a strip, so the micro contrast at its edges sees the same neighbours as in one piece. */
     private const val STRIP_HALO_ROWS = ShotPass.MICRO_CONTRAST_RADIUS
@@ -135,24 +146,41 @@ object JpegEncoder {
         val height = if (quarterTurn) sourceWidth else sourceHeight
         val decoder = BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size) ?: return null
         val picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        // The next strip is read on this thread while the current one is turned and passed. One thread, so the decoder
+        // is never used by two at once.
+        val reader = Executors.newSingleThreadExecutor()
         try {
             val canvas = Canvas(picture)
             val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
             val baseSeed = System.nanoTime()
-            var first = 0
-            var strip = 0L
-            while (first < height) {
-                val last = minOf(height, first + STRIP_ROWS)
-                val top = maxOf(0, first - STRIP_HALO_ROWS)
-                val bottom = minOf(height, last + STRIP_HALO_ROWS)
-                val rows = bottom - top
+            val strips = (height + STRIP_ROWS - 1) / STRIP_ROWS
+
+            fun read(strip: Int): Future<ByteArray> = reader.submit<ByteArray> {
+                val top = maxOf(0, strip * STRIP_ROWS - STRIP_HALO_ROWS)
+                val bottom = minOf(height, (strip + 1) * STRIP_ROWS + STRIP_HALO_ROWS)
                 val region = decoder.decodeRegion(sourceRegion(top, bottom, sourceWidth, sourceHeight, turnDegrees), options)
                     ?: throw IllegalStateException("The photo's strip could not be decoded")
-                val bytes = try {
+                try {
                     packedBytes(region)
                 } finally {
                     region.recycle()
                 }
+            }
+
+            var pending = read(0)
+            for (strip in 0 until strips) {
+                val first = strip * STRIP_ROWS
+                val last = minOf(height, first + STRIP_ROWS)
+                val top = maxOf(0, first - STRIP_HALO_ROWS)
+                val bottom = minOf(height, last + STRIP_HALO_ROWS)
+                val rows = bottom - top
+                val bytes = try {
+                    pending.get()
+                } catch (e: ExecutionException) {
+                    throw e.cause ?: e
+                }
+                if (strip + 1 < strips) pending = read(strip + 1)
+
                 val turned = PixelTurn.clockwise(bytes, if (quarterTurn) rows else width, if (quarterTurn) width else rows, turnDegrees)
                 check(turned.width == width && turned.height == rows) { "The photo's strip came out the wrong size" }
                 if (shotPass) ShotPass.apply(turned.pixels, width, rows, ShotPass.Options(seed = baseSeed + strip * STRIP_SEED_STEP))
@@ -165,14 +193,15 @@ object JpegEncoder {
                 } finally {
                     kept.recycle()
                 }
-                first = last
-                strip++
             }
             return picture
         } catch (t: Throwable) {
             picture.recycle()
             throw t
         } finally {
+            // A strip still being read must end before the decoder is released.
+            reader.shutdownNow()
+            reader.awaitTermination(DECODER_STOP_SECONDS, TimeUnit.SECONDS)
             decoder.recycle()
         }
     }

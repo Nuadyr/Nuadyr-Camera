@@ -200,6 +200,14 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         highResolutionSize = if (facing == CameraFacing.BACK) cameraCharacteristics.getHighResolutionPhotoSize() else null
         Log.i("Camera2", "High resolution still: ${highResolutionSize?.let { "${it.width}x${it.height}" } ?: "not offered"} " +
                 "(binned ${binnedStream.activeArray}, full ${binnedStream.fullResolution})")
+        if (facing == CameraFacing.BACK) {
+            // Which condition fails, for the logical camera and for every lens behind it.
+            Log.i("Camera2", "High resolution check, camera $cameraId: ${cameraCharacteristics.describeHighResolution()}")
+            for (physicalId in cameraCharacteristics.physicalCameraIds) {
+                val physical = runCatching { cameraManager.getCameraCharacteristics(physicalId) }.getOrNull() ?: continue
+                Log.i("Camera2", "High resolution check, lens $physicalId: ${physical.describeHighResolution()}")
+            }
+        }
         // Only the back camera has lenses to move between; the front camera stays at its single stop.
         val estimatedStops = if (facing == CameraFacing.BACK) {
             cameraManager.getZoomStops(cameraId, cameraCharacteristics)

@@ -11,7 +11,9 @@
 ## App
 - **`HqButton`** (new) and `res/drawable/ic_hq.xml` (the icon as an SVG-style vector; the same shapes are in `docs/hq-icon.svg`): icon-only switch in the options bar, shown at 1x on the rear camera, dimmed and disabled when the camera has no full-resolution mode. Saved as `hq_on` in `CameraSettings`.
 - `CameraController`: `hqAvailable`, `mainLensSelected`, `setHighResolution`.
-- `JpegEncoder`: photos above 24 MP (HQ) get the full per-shot pass in strips of 512 rows with a 3 row halo (`BitmapRegionDecoder`, `PixelTurn`, `ShotPass` per strip, one output bitmap), so a 50 MP photo needs tens of MB of working memory instead of over a gigabyte. Photos up to 24 MP take the same whole-picture path as before.
+- `JpegEncoder`: photos above 24 MP (HQ) get the full per-shot pass in strips of 1024 rows with a 3 row halo (the next strip is decoded on a second thread meanwhile; about 170 MB of heap at the peak) (`BitmapRegionDecoder`, `PixelTurn`, `ShotPass` per strip, one output bitmap), so a 50 MP photo needs tens of MB of working memory instead of over a gigabyte. Photos up to 24 MP take the same whole-picture path as before.
+
+- Diagnostics: `describeHighResolution()` logs, when a rear camera opens, which condition of the mode each camera meets (`High resolution check, camera/lens ...`).
 
 ## Tests
 - `HighResolutionTest` (size choice).

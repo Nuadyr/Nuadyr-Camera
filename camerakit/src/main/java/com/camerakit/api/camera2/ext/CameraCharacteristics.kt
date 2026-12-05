@@ -149,6 +149,23 @@ fun CameraCharacteristics.getHighResolutionPhotoSize(): CameraSize? {
     return HighResolution.pickSize(sizes, getBinnedStream())
 }
 
+/**
+ * One line saying which of the conditions of [getHighResolutionPhotoSize] this camera meets, for the log: the
+ * capability, the pixel mode request key, the two arrays and the JPEG sizes of the maximum-resolution map.
+ */
+@RequiresApi(31)
+fun CameraCharacteristics.describeHighResolution(): String {
+    val capability = get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR) == true
+    val active = get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.let { "${it.width()}x${it.height()}" }
+    val full = get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)?.let { "${it.width()}x${it.height()}" }
+    val sizes = get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+            ?.getOutputSizes(ImageFormat.JPEG)?.joinToString(",") { "${it.width}x${it.height}" }
+    return "ultraHighResCapability=$capability pixelModeKey=${supportsSensorPixelMode()} " +
+            "activeArray=$active maxResArray=$full maxResJpegSizes=${sizes ?: "none"} " +
+            "result=${getHighResolutionPhotoSize()?.let { "${it.width}x${it.height}" } ?: "not offered"}"
+}
+
 /** Closest focus distance in diopters (1 over metres); 0 for a fixed-focus lens or when the camera reports none. */
 @RequiresApi(21)
 fun CameraCharacteristics.getMinimumFocusDiopters(): Float {
