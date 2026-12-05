@@ -17,7 +17,6 @@ object SizeFallback {
     /** A JPEG size that is smaller, but still a real photo, for a camera that refuses the full-size one. */
     const val PHOTO_MAX_AREA = 8_000_000
 
-    private const val ASPECT_RATIO_TOLERANCE = 0.02f
 
     /** The largest size of [sizes] with the aspect ratio of [current] and an area of at most [maxArea], or null. */
     fun preview(sizes: List<CameraSize>, current: CameraSize, maxArea: Int = PREVIEW_MAX_AREA): CameraSize? =
@@ -36,7 +35,7 @@ object SizeFallback {
         val best = sizes
                 .filter {
                     it.area() <= maxArea &&
-                            (ratioOf == null || abs(it.aspectRatio() - ratioOf.aspectRatio()) < ASPECT_RATIO_TOLERANCE)
+                            (ratioOf == null || abs(it.aspectRatio() - ratioOf.aspectRatio()) < SizeTolerance.ASPECT_RATIO)
                 }
                 .maxByOrNull { it.area() }
                 ?: return null

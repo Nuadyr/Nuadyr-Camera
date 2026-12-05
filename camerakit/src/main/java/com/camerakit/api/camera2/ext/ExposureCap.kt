@@ -22,12 +22,15 @@ object ExposureCap {
     /** 1/60 s, the slowest shutter a handheld still is asked for. */
     const val HANDHELD_SHUTTER_CAP_NS = 16_666_666L
 
+    /** How old the metering may be when a still is taken (it is from the preview, and the scene or lens may have changed). */
+    const val METERING_MAX_AGE_MILLIS = 500L
+
     /** The manual exposure to send with auto exposure switched off. */
     data class Plan(val exposureNs: Long, val iso: Int)
 
     /**
      * The manual exposure that replaces the metered one, or null when auto exposure should keep control: nothing was
-     * metered yet, the metered shutter is already at or under [capNs], or there is no ISO headroom to buy a faster one.
+     * metered yet, the metered shutter is already at or under [capNs], or the brightness cannot be kept inside the sensor's ISO and shutter ranges.
      */
     fun plan(meteredExposureNs: Long,
              meteredIso: Int,
@@ -40,6 +43,8 @@ object ExposureCap {
         if (isoMax < isoMin || exposureMaxNs < exposureMinNs) return null
         if (meteredExposureNs <= capNs) return null
 
+        // The manual request carries no post-RAW boost, so all of the brightness has to come from the sensor's own
+        // ISO range and the shutter: both are checked, and when the brightness cannot be kept the cap steps aside.
         val light = meteredExposureNs.toDouble() * meteredIso.toDouble()
         var exposure = capNs.coerceIn(exposureMinNs, exposureMaxNs).toDouble()
         var iso = Math.ceil(light / exposure)
@@ -49,10 +54,11 @@ object ExposureCap {
             iso = isoMax.toDouble()
             exposure = light / iso
         }
-        if (iso < isoMin) iso = isoMin.toDouble()
+        // A shutter beyond what the sensor takes, or an ISO below its range, would change the brightness.
+        if (exposure > exposureMaxNs || iso < isoMin) return null
 
-        val exposureNs = Math.round(exposure).coerceIn(exposureMinNs, exposureMaxNs)
-        if (exposureNs >= meteredExposureNs) return null
+        val exposureNs = Math.round(exposure)
+        if (exposureNs < exposureMinNs || exposureNs >= meteredExposureNs) return null
         return Plan(exposureNs, iso.toInt().coerceIn(isoMin, isoMax))
     }
 }

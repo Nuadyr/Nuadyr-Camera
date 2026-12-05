@@ -45,7 +45,7 @@ class BinnedStream(val activeArray: CameraSize?, val fullResolution: CameraSize?
         val array = activeArray ?: return sizes
         if (sizes.isEmpty()) return sizes
 
-        val cap = array.area().toLong() + array.area().toLong() / 50
+        val cap = SizeTolerance.areaCap(array.area())
         val native = sizes.filter { it.area().toLong() <= cap }
         return if (native.isNotEmpty()) native else listOf(sizes.minByOrNull { it.area() }!!)
     }
@@ -56,4 +56,16 @@ class BinnedStream(val activeArray: CameraSize?, val fullResolution: CameraSize?
         /** A camera that reports nothing about its sensor: no filtering. */
         val UNKNOWN = BinnedStream(null, null)
     }
+}
+
+/** The tolerances every size comparison of this package shares. */
+internal object SizeTolerance {
+    /** Two aspect ratios closer than this are the same shape. */
+    const val ASPECT_RATIO = 0.02f
+
+    /** A JPEG size can differ from the sensor array by a few pixels of alignment: 1/50 (2 %) of the area. */
+    private const val AREA_DIVISOR = 50
+
+    /** The largest area that still counts as within [area]. */
+    fun areaCap(area: Int): Long = area.toLong() + area.toLong() / AREA_DIVISOR
 }

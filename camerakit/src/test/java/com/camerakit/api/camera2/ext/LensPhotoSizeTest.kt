@@ -33,9 +33,10 @@ class LensPhotoSizeTest {
     }
 
     @Test
-    fun anyRatioIsUsedWhenNoSizeOfTheRatioFits() {
+    fun theTargetStaysWhenNoSizeOfItsRatioFits() {
+        // A 16:9 size would save a different framing than the viewfinder showed.
         val tiny = BinnedStream(CameraSize(1920, 1080))
-        assertEquals(CameraSize(1920, 1080), LensPhotoSize.pick(offered, target, tiny))
+        assertEquals(target, LensPhotoSize.pick(offered, target, tiny))
     }
 
     @Test

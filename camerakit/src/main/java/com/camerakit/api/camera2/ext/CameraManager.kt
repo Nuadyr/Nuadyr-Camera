@@ -38,9 +38,6 @@ fun CameraManager.whenDeviceAvailable(targetCameraId: String, handler: Handler, 
     }, handler)
 }
 
-/** Diagonal of a 35 mm frame, the reference for an equivalent focal length. */
-private const val FULL_FRAME_DIAGONAL_MM = 43.27f
-
 /**
  * The zoom stops of the camera [cameraId] (see [ZoomStops]). The lenses are the physical cameras behind it; a camera
  * that is not a logical multi-camera, or whose physical cameras do not report a focal length and sensor size, has

@@ -10,7 +10,7 @@ package com.camerakit.api.camera2.ext
 object ExifPatcher {
 
     /** What [patch] changed. */
-    class Report(val patched: Set<String>)
+    class Report(val patched: Set<String>, val missing: Set<String> = emptySet())
 
     const val ISO = "ISOSpeedRatings"
     const val FOCAL_LENGTH = "FocalLength"
@@ -34,6 +34,7 @@ object ExifPatcher {
      */
     fun patch(jpeg: ByteArray, iso: Int?, focalLengthMm: Float?, equivalent: Int?): Report {
         val patched = LinkedHashSet<String>()
+        val missing = LinkedHashSet<String>()
         try {
             val tiff = findTiffStart(jpeg) ?: return Report(patched)
             val order = Order.of(jpeg, tiff) ?: return Report(patched)
@@ -45,6 +46,7 @@ object ExifPatcher {
                 val entry = findEntry(jpeg, order, tiff, exifIfd, TAG_ISO)
                 // The larger of the camera's own EXIF value and the capture result wins: each source can leave part of
                 // the gain out (digital gain after the sensor readout), and a part left out only ever makes it lower.
+                if (entry == null) missing.add(ISO)
                 val existing = if (entry != null) readWhole(jpeg, order, entry) else null
                 if (entry != null && (existing == null || iso > existing) && writeWhole(jpeg, order, entry, iso)) {
                     patched.add(ISO)
@@ -52,16 +54,18 @@ object ExifPatcher {
             }
             if (equivalent != null) {
                 val entry = findEntry(jpeg, order, tiff, exifIfd, TAG_FOCAL_LENGTH_35MM)
+                if (entry == null) missing.add(FOCAL_LENGTH_35MM)
                 if (entry != null && writeWhole(jpeg, order, entry, equivalent)) patched.add(FOCAL_LENGTH_35MM)
             }
             if (focalLengthMm != null && focalLengthMm > 0f) {
                 val entry = findEntry(jpeg, order, tiff, exifIfd, TAG_FOCAL_LENGTH)
+                if (entry == null) missing.add(FOCAL_LENGTH)
                 if (entry != null && writeRational(jpeg, order, tiff, entry, focalLengthMm)) patched.add(FOCAL_LENGTH)
             }
         } catch (_: IndexOutOfBoundsException) {
             // A damaged header: whatever was already written stays, nothing more is touched.
         }
-        return Report(patched)
+        return Report(patched, missing)
     }
 
     /** The offset of the TIFF header inside the APP1 "Exif" segment, or null when the JPEG has none. */

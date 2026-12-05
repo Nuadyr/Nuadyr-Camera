@@ -60,4 +60,15 @@ class ExposureCapTest {
         assertTrue(result.iso in isoMin..isoMax)
         assertTrue(result.exposureNs in expMin..expMax)
     }
+
+    @Test
+    fun givesUpWhenTheShutterCannotKeepTheBrightness() {
+        // Out of ISO, and the lengthened shutter would pass the sensor's longest one: it must not be cut short.
+        assertNull(ExposureCap.plan(100_000_000L, 12_800, cap, isoMin, 6400, expMin, 150_000_000L))
+    }
+
+    @Test
+    fun givesUpWhenTheIsoWouldFallBelowTheRange() {
+        assertNull(ExposureCap.plan(33_333_333L, 20, cap, 50, isoMax, expMin, expMax))
+    }
 }

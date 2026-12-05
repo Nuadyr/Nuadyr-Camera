@@ -185,7 +185,7 @@ fun CameraCharacteristics.acceptsOpticalStabilizationKey(): Boolean {
 }
 
 /** Diagonal of a 35 mm frame, the reference for an equivalent focal length. */
-private const val FULL_FRAME_DIAGONAL_MM = 43.27f
+internal const val FULL_FRAME_DIAGONAL_MM = 43.27f
 
 /**
  * What this camera reports about its own lens, see [LensProfile]. [physicalId] is the id the characteristics belong to.

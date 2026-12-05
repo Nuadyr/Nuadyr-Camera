@@ -46,6 +46,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // What auto exposure last metered on the preview: the input of the handheld shutter cap (see ExposureCap).
     private var meteredExposureNs = 0L
     private var meteredIso = 0
+    // When that metering arrived (uptime): a sample older than ExposureCap.METERING_MAX_AGE_MILLIS is not used.
+    private var meteredAtMillis = 0L
 
     // The app's callback for the shot in progress: the JPEG, or null when the shot failed (see failShot). Every
     // write happens on the camera thread (capturePhoto posts its body there), so the shot state lives on one thread;
@@ -111,6 +113,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // The ISO scale of the logical camera, and the lens the detectors are currently scaled for. Each lens counts its ISO
     // from its own lowest ISO, so the limits follow the lens that is active (see trackLowLight).
     private var logicalIsoScale = IsoScale.UNSCALED
+    private var isoScaleLegacy = false
     private var isoScaleLensId: String? = null
 
     // The physical lens that last reported itself active; only used to log a lens change.
@@ -209,8 +212,16 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         latency.restore(latencyPrefs.getString(cameraId, null))
         latency.onOpenStart(SystemClock.uptimeMillis())
         val binnedStream = cameraCharacteristics.getBinnedStream()
-        val isoScale = IsoScale.factor(cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower)
+        // A LEGACY camera often reports a lowest ISO of 100 whatever the real one is: no scaling for it (see IsoScale).
+        isoScaleLegacy = cameraCharacteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL) ==
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+        val isoScale = IsoScale.factor(cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower, isoScaleLegacy)
         logicalIsoScale = isoScale
+        // The detectors and the metering belong to the camera that was open: a new camera starts from nothing.
+        lowLightDetector.reset()
+        dimSceneDetector.reset()
+        meteredExposureNs = 0L
+        meteredIso = 0
         isoScaleLensId = null
         lowLightDetector.isoScale = isoScale
         dimSceneDetector.isoScale = isoScale
@@ -336,6 +347,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         previewSurfaceTexture = null
         meteredExposureNs = 0L
         meteredIso = 0
+        meteredAtMillis = 0L
+        lowLightDetector.reset()
+        dimSceneDetector.reset()
         imageReader?.close()
         imageReader = null
         previewStarted = false
@@ -1417,10 +1431,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (exposure != null && sensitivity != null) {
             // Some cameras add gain after the RAW readout (a percentage, 100 = none): it counts as ISO here, for the
             // metering and for the detectors alike (before, only the shutter cap saw it).
-            val boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: POST_RAW_BOOST_NONE
-            val total = (sensitivity.toLong() * boost / POST_RAW_BOOST_NONE).toInt()
+            val boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: StillMetadataBuilder.POST_RAW_BOOST_NONE
+            val total = (sensitivity.toLong() * boost / StillMetadataBuilder.POST_RAW_BOOST_NONE).toInt()
             meteredExposureNs = exposure
             meteredIso = total
+            meteredAtMillis = SystemClock.uptimeMillis()
             iso = total
         }
         followLensIsoScale(result)
@@ -1433,8 +1448,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: return
         if (activeId == isoScaleLensId) return
         isoScaleLensId = activeId
+        // The metering on record is of the lens before: it says nothing about this one until a frame of it arrives.
+        meteredExposureNs = 0L
+        meteredIso = 0
         val lensBase = lensProfiles[activeId]?.baseIso ?: 0
-        val scale = if (lensBase > 0) IsoScale.factor(lensBase) else logicalIsoScale
+        val scale = if (lensBase > 0) IsoScale.factor(lensBase, isoScaleLegacy) else logicalIsoScale
         lowLightDetector.isoScale = scale
         dimSceneDetector.isoScale = scale
         Log.i("Camera2", "Low light ISO limits scaled by $scale for lens $activeId (lowest ISO $lensBase)")
@@ -1443,12 +1461,16 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /**
      * Caps the shutter of a handheld still at [ExposureCap.HANDHELD_SHUTTER_CAP_NS] and raises the ISO to keep the
      * brightness the preview metered (see [ExposureCap]). Returns true when it applied. Auto exposure is switched off for that one request only;
-     * the exposure compensation the user set is already inside the metered values. Not used for a flash shot (the
-     * flash needs auto exposure), for the low light assist (it has its own long-exposure handling), or on a camera
+     * the exposure compensation the user set is already inside the metered values. Not used when a flash can fire (the
+     * flash needs auto exposure), for stale metering, for the low light assist (it has its own long-exposure handling), or on a camera
      * without manual sensor control. `adb logcat -s Camera2` shows the `Shutter cap:` line when it applied.
      */
     private fun applyHandheldShutterCap(builder: CaptureRequest.Builder): Boolean {
-        if (!ExposureCap.ENABLED || assistedShot || effectiveFlash() == CameraFlash.ON) return false
+        if (!ExposureCap.ENABLED || assistedShot) return false
+        // Any flash that can fire needs auto exposure: a flash (ON, AUTO or TORCH) with a manual exposure overexposes.
+        if (effectiveFlash() != CameraFlash.OFF || lastAeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED) return false
+        // The metering comes from the preview: an old sample (paused preview, a lens just changed) is not trusted.
+        if (SystemClock.uptimeMillis() - meteredAtMillis > ExposureCap.METERING_MAX_AGE_MILLIS) return false
         val characteristics = cameraCharacteristics ?: return false
         if (!characteristics.supportsManualSensor()) return false
         val isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return false
@@ -1510,6 +1532,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val report = ExifPatcher.patch(jpeg, metadata.iso, metadata.focalLengthMm, metadata.equivalentFocalLength)
         Log.i("Camera2", "EXIF fix: iso=${metadata.iso} focal=${metadata.focalLengthMm} mm " +
                 "35mm=${metadata.equivalentFocalLength} mm, written: ${report.patched}")
+        if (report.missing.isNotEmpty()) {
+            Log.w("Camera2", "EXIF fix: the camera wrote no ${report.missing} tag, so that correction was dropped")
+        }
     }
 
     /** What the camera actually did for a still, to check against the saved photo's EXIF when a result looks soft. */
@@ -2039,8 +2064,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         private const val NANOS_PER_MILLI = 1_000_000L
 
-        /** CONTROL_POST_RAW_SENSITIVITY_BOOST value that means no extra gain. */
-        private const val POST_RAW_BOOST_NONE = 100
 
         /**
          * Noise reduction modes for stills, first supported one wins. High quality first: a still is one frame with

@@ -16,9 +16,16 @@ object IsoScale {
     /** No scaling: the limits are used as written. */
     const val UNSCALED = 1f
 
-    /** The factor for a camera whose lowest ISO is [baseIso]; [UNSCALED] when the camera reports none. */
-    fun factor(baseIso: Int?): Float {
-        if (baseIso == null || baseIso <= 0) return UNSCALED
-        return baseIso.toFloat() / REFERENCE_BASE_ISO
+    /** The scale never goes beyond these: a wrong lowest ISO must not turn the limits into nonsense. */
+    const val MIN_FACTOR = 0.25f
+    const val MAX_FACTOR = 4f
+
+    /**
+     * The factor for a camera whose lowest ISO is [baseIso]; [UNSCALED] when the camera reports none, and always for
+     * a [legacy] camera: LEGACY HALs often report 100 whatever the real base is, so the number says nothing.
+     */
+    fun factor(baseIso: Int?, legacy: Boolean = false): Float {
+        if (legacy || baseIso == null || baseIso <= 0) return UNSCALED
+        return (baseIso.toFloat() / REFERENCE_BASE_ISO).coerceIn(MIN_FACTOR, MAX_FACTOR)
     }
 }

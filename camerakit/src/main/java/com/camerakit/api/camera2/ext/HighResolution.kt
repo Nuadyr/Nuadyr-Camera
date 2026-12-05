@@ -20,10 +20,8 @@ import kotlin.math.abs
  */
 object HighResolution {
 
-    private const val ASPECT_RATIO_TOLERANCE = 0.02f
 
     /** Same slack as [BinnedStream.limit], so a size within the binned array is never mistaken for a full-resolution one. */
-    private const val AREA_TOLERANCE_DIVISOR = 50
 
     /**
      * The JPEG size to take in full-resolution mode, or null when there is none (and HQ is not offered).
@@ -37,9 +35,9 @@ object HighResolution {
         val full = binned.fullResolution ?: return null
         if (!binned.hasBinnedReadout || sizes.isEmpty()) return null
 
-        val binnedCap = active.area().toLong() + active.area().toLong() / AREA_TOLERANCE_DIVISOR
+        val binnedCap = SizeTolerance.areaCap(active.area())
         val larger = sizes.filter { it.area().toLong() > binnedCap }
-        val sameShape = larger.filter { abs(it.aspectRatio() - full.aspectRatio()) < ASPECT_RATIO_TOLERANCE }
+        val sameShape = larger.filter { abs(it.aspectRatio() - full.aspectRatio()) < SizeTolerance.ASPECT_RATIO }
         return sameShape.maxByOrNull { it.area() }
     }
 }

@@ -6,8 +6,21 @@
 - **Detectors**: `trackLowLight` feeds the ISO with the post-RAW boost included, and the ISO limits are scaled by the active lens's own lowest ISO (`LensProfile.baseIso`) instead of the logical camera's alone.
 - **Log**: the `Still:` line shows the lens, boost and aperture, and a `Low light ISO limits scaled ...` line appears on each lens change (`adb logcat -s Camera2`).
 
+## Audit follow-up
+- **P1 shutter cap brightness**: `ExposureCap.plan` no longer clamps a lengthened shutter back into range (that made the still darker than auto exposure). When the brightness cannot be kept inside the sensor's ISO and shutter ranges, or the ISO would fall below the range, it returns null and auto exposure stays in charge.
+- **P2 detectors**: already fixed in this patch (`trackLowLight` feeds both detectors the ISO with the post-RAW boost).
+- **P3 stale metering**: the metering is stamped when it arrives and not used after `ExposureCap.METERING_MAX_AGE_MILLIS` (500 ms); a lens change clears it. The stamp is the arrival time on the camera thread, not `SENSOR_TIMESTAMP`, which needs the sensor's clock source to compare.
+- **P4 flash**: the cap is skipped for any flash mode but off (on, auto, torch) and while auto exposure reports flash required.
+- **P5 missing EXIF tags**: not inserted. The patcher rewrites in place so the JPEG keeps its size; adding an entry would move every offset, and `ExifInterface` can only write to a file. A tag the camera left out is now reported (`Report.missing`) and logged as a warning.
+- **P6 `IsoScale`**: no scaling on a LEGACY camera, and the factor is clamped to 0.25 to 4.
+- **P7**: both detectors and the metering are reset when a camera opens or closes.
+- **P8 `LensPhotoSize`**: no size of another aspect ratio is picked any more; the target stays when no size of its ratio fits.
+- **P9 not changed**: sessions only offer the sizes of the logical camera's stream map, which is the only size list there is; the per-lens pick already limits to each lens's own readout.
+- **Constants**: `POST_RAW_BOOST_NONE` and `FULL_FRAME_DIAGONAL_MM` are defined once; the aspect and area tolerances live in `SizeTolerance`.
+
 ## Tests
 - `ExifPatcherTest`: a larger camera ISO is kept, an equal ISO is not rewritten.
+- `ExposureCapTest`: gives up when the shutter or the ISO range cannot hold the brightness. `IsoScaleTest`: LEGACY and clamp. `LensPhotoSizeTest`: the target stays when no size of its ratio fits.
 
 ## Verification
 - Not built or run here: no Android SDK or Gradle in this environment.
