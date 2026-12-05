@@ -29,6 +29,13 @@ interface CameraEvents {
     fun onLensInfoChanged(lenses: List<LensInfo>) {}
 
     /**
+     * The full-resolution still (see [CameraAttributes.highResolutionPhotoSize]) is no longer on offer on the open
+     * camera because the camera refused its session or a shot ([available] is false); photos are binned again. It is
+     * offered again when the camera is opened again. Camera2 only.
+     */
+    fun onHighResolutionChanged(available: Boolean) {}
+
+    /**
      * The subject is nearer than the lens in use can focus (true) or no longer is (false). [betterZoomStop] is the
      * zoom stop of a lens that focuses clearly closer, or null when there is none. Camera2 only.
      */

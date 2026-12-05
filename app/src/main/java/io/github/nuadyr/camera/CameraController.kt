@@ -35,6 +35,9 @@ private const val IMAGE_MEGAPIXELS = 12f
 /** The main lens, and the only stop of a camera with one lens. */
 private const val MAIN_ZOOM = 1f
 
+/** Zoom stops are rounded to 0.1, so anything this close to 1x is the main lens. */
+private const val MAIN_ZOOM_TOLERANCE = 0.05f
+
 /**
  * CameraKit never calls back when a capture fails, so a capture that takes longer than this is given up on. A dark
  * shot adds one bounded step to the metering a single shot already does (see `LowLightAssist` in :camerakit): the
@@ -183,6 +186,16 @@ class CameraController(private val context: Context) {
     var closerLensStop by mutableStateOf<Float?>(null)
         private set
 
+    /**
+     * True when the open rear camera can take a full-resolution photo on its main lens and has not refused to. The HQ
+     * button is enabled only then. Re-read when the camera opens and when it refuses the mode.
+     */
+    var hqAvailable by mutableStateOf(false)
+        private set
+
+    /** True while the main lens (1x) is the stop in use: the only lens HQ applies to. */
+    val mainLensSelected: Boolean get() = !isFront && abs(zoomStop - MAIN_ZOOM) < MAIN_ZOOM_TOLERANCE
+
     /** False for cameras with one lens, so the stop selector is hidden and pinching does nothing. */
     val zoomAvailable: Boolean get() = zoomStops.size > 1
 
@@ -195,6 +208,9 @@ class CameraController(private val context: Context) {
             override fun onOpened() = refreshCameraSupport()
             override fun onZoomStopsChanged() = refreshZoomStops()
             override fun onLensInfoChanged() = refreshLensInfo()
+            override fun onHighResolutionChanged() {
+                hqAvailable = view.isHighResolutionAvailable
+            }
             override fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?) {
                 subjectTooClose = tooClose
                 closerLensStop = if (tooClose) betterZoomStop else null
@@ -204,6 +220,7 @@ class CameraController(private val context: Context) {
             }
             override fun onClosed() {
                 flashAvailable = false
+                hqAvailable = false
                 this@CameraController.lensInfo = emptyList()
                 subjectTooClose = false
                 closerLensStop = null
@@ -245,6 +262,11 @@ class CameraController(private val context: Context) {
         } else if (flashAvailable) {
             applyFlash(!flashOn)
         }
+    }
+
+    /** Switches full-resolution photos on or off; they are only taken on the main lens (see [mainLensSelected]). */
+    fun setHighResolution(on: Boolean) {
+        view.setHighResolution(on)
     }
 
     fun setExposure(index: Int) {
@@ -289,6 +311,7 @@ class CameraController(private val context: Context) {
         // The other camera may have no flash; flash support is re-read once it has opened.
         applyFlash(false)
         flashAvailable = false
+        hqAvailable = false
         focused = false
         face = null
         previewLoading = true
@@ -351,6 +374,7 @@ class CameraController(private val context: Context) {
 
     private fun refreshCameraSupport() {
         refreshFlashSupport()
+        hqAvailable = view.isHighResolutionAvailable
         evMin = view.minExposureCompensation
         evMax = view.maxExposureCompensation
         evStep = view.exposureCompensationStep

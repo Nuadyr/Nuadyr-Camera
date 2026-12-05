@@ -19,6 +19,9 @@
     <string name="timer_seconds">Timer %1$d s</string>
     <string name="grid_on">Grid on</string>
     <string name="grid_off">Grid off</string>
+    <string name="hq">HQ</string>
+    <string name="hq_tooltip">Full-resolution photos from the main lens at 1×. Bigger files that take longer to save.</string>
+    <string name="hq_unavailable_tooltip">This phone does not offer a full-resolution mode for the main lens.</string>
     <string name="level">Level</string>
     <string name="level_tooltip">Horizon line turns green when your phone is straight.</string>
     <string name="screen_flash_on">Screen flash on</string>

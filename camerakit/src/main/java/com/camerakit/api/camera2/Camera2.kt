@@ -93,6 +93,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // The binned readout of the open camera (see BinnedStream): sizes are limited to it.
     private var binnedStream: BinnedStream = BinnedStream.UNKNOWN
 
+    // The full-resolution still of the main lens (see HighResolution): the JPEG size of the camera's maximum-resolution
+    // mode, or null when the open camera has none. [highResolutionWanted] is the app's HQ switch and is kept across
+    // cameras; [highResolutionFailed] is set when the open camera refused the mode and lasts until it is opened again.
+    // [imageReaderHighResolution] says the JPEG reader (and so the session) is configured for that mode.
+    private var highResolutionSize: CameraSize? = null
+    private var highResolutionWanted = false
+    private var highResolutionFailed = false
+    private var imageReaderHighResolution = false
+
     // The lens stops of the open camera (see ZoomStops) and the ratio the app asked for. The ratio is kept across
     // preview restarts and is resolved to the closest stop whenever it is applied, so the camera is only ever sent a
     // stop and never a cropped ratio.
@@ -187,6 +196,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         latency.restore(latencyPrefs.getString(cameraId, null))
         latency.onOpenStart(SystemClock.uptimeMillis())
         val binnedStream = cameraCharacteristics.getBinnedStream()
+        highResolutionFailed = false
+        highResolutionSize = if (facing == CameraFacing.BACK) cameraCharacteristics.getHighResolutionPhotoSize() else null
+        Log.i("Camera2", "High resolution still: ${highResolutionSize?.let { "${it.width}x${it.height}" } ?: "not offered"} " +
+                "(binned ${binnedStream.activeArray}, full ${binnedStream.fullResolution})")
         // Only the back camera has lenses to move between; the front camera stays at its single stop.
         val estimatedStops = if (facing == CameraFacing.BACK) {
             cameraManager.getZoomStops(cameraId, cameraCharacteristics)
@@ -218,7 +231,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     this@Camera2.cameraCharacteristics = cameraCharacteristics
                     activeArrayBox = null
                     val cameraAttributes = Attributes(cameraCharacteristics, facing, binnedStream, zoomStops,
-                            buildLensInfo(cameraCharacteristics))
+                            buildLensInfo(cameraCharacteristics), highResolutionSize)
                     this@Camera2.cameraAttributes = cameraAttributes
                     lensInfo = cameraAttributes.lenses
                     logLensInfo()
@@ -272,6 +285,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         cameraCharacteristics = null
         activeArrayBox = null
         binnedStream = BinnedStream.UNKNOWN
+        highResolutionSize = null
+        highResolutionFailed = false
+        imageReaderHighResolution = false
         zoomStops = ZoomStops.SINGLE
         lastActivePhysicalId = null
         cameraHandler.removeCallbacks(calibrationTimeout)
@@ -339,9 +355,17 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                                     attempt: Int = 0) {
         val generation = ++sessionGeneration
         resetWarmup()
-        val retry = { retryRegularPreview(cameraDevice, surfaceTexture, surface, attempt, generation) }
+        // A refused full-resolution session is not a size problem: HQ is dropped and the binned session starts instead.
+        val highResolution = imageReaderHighResolution
+        val retry = {
+            if (highResolution) {
+                abandonHighResolution(cameraDevice, surfaceTexture, surface, generation)
+            } else {
+                retryRegularPreview(cameraDevice, surfaceTexture, surface, attempt, generation)
+            }
+        }
         try {
-            cameraDevice.getCaptureSession(surface, imageReader, cameraHandler, onFailed = retry) { captureSession ->
+            cameraDevice.getCaptureSession(surface, imageReader, cameraHandler, highResolution, onFailed = retry) { captureSession ->
                 if (captureSession != null) {
                     if (generation != sessionGeneration) {
                         // The preview was stopped (or restarted) while this session was being configured.
@@ -371,6 +395,29 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             // createCaptureSession can also refuse a configuration straight away.
             Log.e("Camera2", "Could not configure the capture session", e)
             retry()
+        }
+    }
+
+    /**
+     * The camera refused the session with the full-resolution JPEG stream. HQ is switched off for this camera, the app
+     * is told, and the session is started again with the binned reader, so the preview comes back and photos work.
+     */
+    private fun abandonHighResolution(cameraDevice: CameraDevice,
+                                      surfaceTexture: SurfaceTexture,
+                                      surface: Surface,
+                                      generation: Int) {
+        if (generation != sessionGeneration) return // stopped or released in the meantime
+        Log.w("Camera2", "The camera refused the full-resolution session; the binned readout is used instead")
+        highResolutionFailed = true
+        try {
+            requestedPhotoSize?.let { installPhotoReader(effectivePhotoSize(it)) }
+            val reader = imageReader ?: throw IllegalStateException("No photo reader")
+            onHighResolutionChanged(false)
+            publishLensInfo()
+            startRegularPreview(cameraDevice, surfaceTexture, surface, reader)
+        } catch (e: Exception) {
+            Log.e("Camera2", "Could not leave the full-resolution mode", e)
+            onPreviewError()
         }
     }
 
@@ -486,6 +533,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * a camera whose lenses are the same size, which is the usual case.
      */
     private fun effectivePhotoSize(target: CameraSize): CameraSize {
+        // HQ on the main lens: the camera's full-resolution JPEG size, whatever the target is (see HighResolution).
+        if (highResolutionActive()) highResolutionSize?.let { return it }
         val sizes = cameraAttributes?.photoSizes ?: return target
         val lens = currentLensProfile() ?: return target
         if (!PER_LENS_PHOTO_SIZE) return target
@@ -495,7 +544,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /** Makes [size] the size of the JPEG reader. The body of what [setPhotoSize] always did. */
     private fun installPhotoReader(size: CameraSize) {
         val previous = imageReader
+        val highResolution = highResolutionActive() && size == highResolutionSize
         if (previous != null && previous.width == size.width && previous.height == size.height) {
+            imageReaderHighResolution = highResolution
             // Every preview start asks for the size again. Keep the reader instead of leaking a new one each time,
             // but drop any JPEG still waiting in it: a fresh reader started empty, and a stale photo must not be
             // handed to the next shot.
@@ -513,6 +564,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         // Does nothing outside a burst: a single shot is still collected by the preview callback.
         reader.setOnImageAvailableListener({ onStillImageAvailable(it) }, cameraHandler)
         this.imageReader = reader
+        imageReaderHighResolution = highResolution
         // A different size replaces the reader. Close the old one (its buffers are native memory the garbage
         // collector does not see); the session that used it is replaced by the preview start that follows.
         previous?.close()
@@ -547,6 +599,35 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val range = cameraAttributes?.exposureCompensationRange ?: return
         if (range.first == range.last) return
         builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentExposureCompensation())
+    }
+
+    /**
+     * The app's HQ switch. It changes the JPEG reader (and so the session) only while the main lens is selected on a
+     * camera that offers the mode; the session restarts once, never in the middle of a shot (see [resizePhotoForLens]).
+     */
+    @Synchronized
+    override fun setHighResolution(on: Boolean) {
+        if (highResolutionWanted == on) return
+        highResolutionWanted = on
+        resizePhotoForLens()
+    }
+
+    /** True when the next photo is a full-resolution one: HQ is on, the camera offers it and the main lens is the stop. */
+    private fun highResolutionActive(): Boolean =
+            highResolutionWanted && !highResolutionFailed && highResolutionSize != null &&
+                    cameraFacing == CameraFacing.BACK &&
+                    kotlin.math.abs(zoomStops.nearest(zoomRatio) - ZoomStops.MAIN_RATIO) < RATIO_EPSILON
+
+    /**
+     * The camera refused a full-resolution still: HQ is off for this camera until it is opened again, the app is told,
+     * and the reader goes back to the binned size.
+     */
+    private fun disableHighResolution(reason: String) {
+        if (highResolutionFailed) return
+        Log.w("Camera2", "Full resolution is switched off for this camera: $reason")
+        highResolutionFailed = true
+        onHighResolutionChanged(false)
+        resizePhotoForLens()
     }
 
     @Synchronized
@@ -912,7 +993,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /** Starts the shot the app asked for with [capturePhoto], once nothing is in its way. */
     private fun startShot() {
         deferredShot = false
-        assistedShot = LowLightAssist.shouldAssist(
+        // Three 50 MP frames would not fit in memory, and the assist only picks one of them: a full-resolution shot is single.
+        assistedShot = !imageReaderHighResolution && LowLightAssist.shouldAssist(
                 veryLowLight = lowLightDetector.isLowLight,
                 flashOn = effectiveFlash() == CameraFlash.ON,
                 rearCamera = cameraFacing == CameraFacing.BACK)
@@ -976,10 +1058,18 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             return
         }
 
+        // The reader the request targets decides the mode, so the request cannot disagree with the session.
+        val highResolutionShot = imageReaderHighResolution
+
         // Also reached from the capture callback, where an exception would end the camera thread: it fails the shot.
         try {
             val captureBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             captureBuilder.addTarget(imageReader.surface)
+            // Only this request leaves the binned readout (see HighResolution). It targets the full-resolution stream
+            // alone, and at 1x there is no zoom to apply.
+            if (highResolutionShot) {
+                captureBuilder.set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+            }
             applyContinuousAf(captureBuilder)
             captureBuilder.set(CaptureRequest.FLASH_MODE, when (effectiveFlash()) {
                 CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
@@ -987,7 +1077,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             })
             applyStillQuality(captureBuilder)
             applyExposureCompensation(captureBuilder)
-            applyZoom(captureBuilder)
+            if (!highResolutionShot) applyZoom(captureBuilder)
             if (applyHandheldShutterCap(captureBuilder)) applyHighIsoNoiseReduction(captureBuilder)
 
             if (assistedShot) {
@@ -1016,18 +1106,21 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                         override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
                             returnToPreview()
                             failShot("The camera failed the still (reason ${failure.reason})")
+                            if (highResolutionShot) disableHighResolution("the full-resolution still failed")
                         }
                     }, cameraHandler)
                 } catch (e: Exception) {
                     Log.e("Camera2", "Still capture failed", e)
                     returnToPreview()
                     failShot("The still could not be sent to the camera")
+                    if (highResolutionShot) disableHighResolution("the full-resolution still could not be sent")
                 }
             }, delay)
         } catch (e: Exception) {
             Log.e("Camera2", "Could not set up the still capture", e)
             returnToPreview()
             failShot("The still request could not be built")
+            if (highResolutionShot) disableHighResolution("the full-resolution still request could not be built")
         }
     }
 
@@ -1618,7 +1711,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * on. Not in the dark (a long exposure would stall the viewfinder) and not while the lenses are calibrated.
      */
     private fun maybeWarmUp() {
-        if (!JPEG_WARMUP || jpegWarmup.hasRun) return
+        if (!JPEG_WARMUP || jpegWarmup.hasRun || imageReaderHighResolution) return
         if (framesSinceSession < WARMUP_AFTER_FRAMES) {
             framesSinceSession++
             return
@@ -1858,7 +1951,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                              cameraFacing: CameraFacing,
                              binnedStream: BinnedStream,
                              zoomStops: ZoomStops,
-                             lensInfo: List<LensInfo>) : CameraAttributes {
+                             lensInfo: List<LensInfo>,
+                             highResolution: CameraSize?) : CameraAttributes {
 
         override val facing: CameraFacing = cameraFacing
 
@@ -1878,6 +1972,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override val zoomStops: FloatArray = zoomStops.ratios.toFloatArray()
 
         override val lenses: List<LensInfo> = lensInfo
+
+        override val highResolutionPhotoSize: CameraSize? = highResolution
 
     }
 

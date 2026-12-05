@@ -17,6 +17,8 @@ import com.camerakit.type.CameraSize
  *     readout would have to upscale, and the full-resolution map is never read.
  *  2. Request: no request sets the sensor pixel mode. The default (binned) mode is the key's own default and no
  *     stream here is configured for the maximum-resolution mode, so the full readout cannot be reached.
+ *     The one exception is the HQ photo, see [HighResolution]: a single still request of the main lens, when the user
+ *     switched HQ on, sets the maximum-resolution mode and targets its own stream. The preview never does.
  *  3. Never empty: [limit] always leaves at least one size when it is given any, so the filter can never remove the
  *     last way to take a photo.
  *

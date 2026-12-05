@@ -1,3 +1,26 @@
+# Nuadyr Camera – HQ button (full-resolution main lens)
+
+## Camera2 (camerakit)
+- **`HighResolution`** (new, `camera2/ext`): picks the JPEG size of the camera's maximum-resolution mode (largest size of the full array's shape that is clearly larger than the binned readout). `CameraCharacteristics.getHighResolutionPhotoSize()` offers it only with the ultra high resolution capability and `SENSOR_PIXEL_MODE`.
+- **`setHighResolution(on)`** on `CameraActions` / `ManagedCameraApi` / `Camera2` (no-op on `Camera1`), `CameraAttributes.highResolutionPhotoSize`, `CameraEvents.onHighResolutionChanged`, and `CameraKitView.setHighResolution` / `isHighResolutionAvailable` with a `CameraListener.onHighResolutionChanged` callback.
+- **Session**: with HQ active (on, offered, main lens selected) the JPEG reader gets the full-resolution size and the session is built with `SessionConfiguration`: the still stream has `SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION`, the preview stays binned. The reader follows the lens like the per-lens photo size (one session restart on a change, never mid-shot).
+- **Still request**: sets `SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION` and sends no zoom (1x). An HQ shot is a single frame (no low light burst) and the JPEG warm-up is skipped for it.
+- **Fallback**: a refused session or a failed HQ still switches HQ off for that camera, starts the binned session and tells the app, so a shot is never lost to it.
+- `BinnedStream` contract: rule 2 now names the HQ still as the one exception.
+
+## App
+- **`HqButton`** (new) and `res/drawable/ic_hq.xml` (the icon as an SVG-style vector; the same shapes are in `docs/hq-icon.svg`): icon-only switch in the options bar, shown at 1x on the rear camera, dimmed and disabled when the camera has no full-resolution mode. Saved as `hq_on` in `CameraSettings`.
+- `CameraController`: `hqAvailable`, `mainLensSelected`, `setHighResolution`.
+- `JpegEncoder`: photos above 24 MP (HQ) get the full per-shot pass in strips of 512 rows with a 3 row halo (`BitmapRegionDecoder`, `PixelTurn`, `ShotPass` per strip, one output bitmap), so a 50 MP photo needs tens of MB of working memory instead of over a gigabyte. Photos up to 24 MP take the same whole-picture path as before.
+
+## Tests
+- `HighResolutionTest` (size choice).
+
+## Verification
+- Not built or run here: no Android SDK or Gradle dependencies in this environment. Needs a run on a phone that lists the ultra high resolution capability on its logical rear camera; `adb logcat -s Camera2` prints `High resolution still: ...` when the camera opens.
+
+---
+
 # Nuadyr Camera – performance review, focus code optimisation and licensing clean-up
 
 ## Camera2 (camerakit)

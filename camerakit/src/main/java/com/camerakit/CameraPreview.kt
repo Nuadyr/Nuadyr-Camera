@@ -92,6 +92,11 @@ class CameraPreview : FrameLayout, CameraEvents {
     @Volatile
     private var lensInfoOverride: List<LensInfo>? = null
 
+    // Set when the camera refused the full-resolution still after it opened; it then is not on offer until the camera
+    // opens again.
+    @Volatile
+    private var highResolutionRefused = false
+
     // The surface texture the current preview session was started on; null while no preview is started. A new GL
     // surface brings a new texture, which is why identity (not just the preview state) decides whether to restart.
     @Volatile
@@ -251,6 +256,14 @@ class CameraPreview : FrameLayout, CameraEvents {
     /** What the open camera knows about the lens behind each zoom stop, in the order of [getZoomStops]; empty when unknown. */
     fun getLensInfo(): List<LensInfo> = lensInfoOverride ?: attributes?.lenses ?: emptyList()
 
+    /** Switches the full-resolution still (main lens only) on or off; kept across restarts. */
+    fun setHighResolution(on: Boolean) {
+        cameraApi.setHighResolution(on)
+    }
+
+    /** True when the open camera can take a full-resolution still on its main lens and has not refused to. */
+    fun isHighResolutionAvailable(): Boolean = !highResolutionRefused && attributes?.highResolutionPhotoSize != null
+
     interface PhotoCallback {
         /** The photo's JPEG, or null when the shot failed. */
         fun onCapture(jpeg: ByteArray?)
@@ -263,6 +276,7 @@ class CameraPreview : FrameLayout, CameraEvents {
         attributes = cameraAttributes
         zoomStopsOverride = null
         lensInfoOverride = null
+        highResolutionRefused = false
         cameraOpenContinuation?.resume(Unit)
         cameraOpenContinuation = null
     }
@@ -283,6 +297,11 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     override fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?) {
         listener?.onSubjectTooClose(tooClose, betterZoomStop)
+    }
+
+    override fun onHighResolutionChanged(available: Boolean) {
+        highResolutionRefused = !available
+        listener?.onHighResolutionChanged()
     }
 
     override fun onCameraClosed() {
@@ -459,6 +478,9 @@ class CameraPreview : FrameLayout, CameraEvents {
 
         /** The subject is nearer than the lens in use can focus; [betterZoomStop] is a stop that focuses closer, or null. */
         fun onSubjectTooClose(tooClose: Boolean, betterZoomStop: Float?)
+
+        /** The camera refused the full-resolution still; read [isHighResolutionAvailable] again. */
+        fun onHighResolutionChanged()
 
         /** The camera failed to open, or its preview failed to start; [message] says which. */
         fun onError(message: String)

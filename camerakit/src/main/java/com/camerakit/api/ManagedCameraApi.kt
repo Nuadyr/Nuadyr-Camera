@@ -57,6 +57,11 @@ class ManagedCameraApi(private val delegate: CameraApi) : CameraApi by delegate 
     }
 
     @Synchronized
+    override fun setHighResolution(on: Boolean) {
+        cameraHandler.run { delegate.setHighResolution(on) }
+    }
+
+    @Synchronized
     override fun capturePhoto(callback: (jpeg: ByteArray?) -> Unit) {
         cameraHandler.run { delegate.capturePhoto(callback) }
     }

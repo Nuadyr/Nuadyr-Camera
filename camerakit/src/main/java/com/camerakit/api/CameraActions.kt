@@ -32,6 +32,13 @@ interface CameraActions {
     fun setZoomStop(ratio: Float)
 
     /**
+     * Switches the full-resolution still on or off (see [CameraAttributes.highResolutionPhotoSize]). It only has an
+     * effect while the main lens (1x) is selected on a camera that offers it; anywhere else photos stay binned. It is
+     * kept across preview restarts and cameras. Camera2 only.
+     */
+    fun setHighResolution(on: Boolean)
+
+    /**
      * Takes a photo. [callback] is called once, on the camera thread, with the JPEG, or with null as soon as the
      * shot is known to have failed (the preview was not running, the camera refused or failed the still, the camera
      * was released mid-shot), so the caller does not have to wait for a timeout to find out.

@@ -132,6 +132,23 @@ fun CameraCharacteristics.getBinnedStream(): BinnedStream {
     return if (active == null || active.area() <= 0) BinnedStream.UNKNOWN else BinnedStream(active, full)
 }
 
+/**
+ * The JPEG size of this camera's full-resolution mode (see [HighResolution]), or null when it has none: it needs the
+ * ultra high resolution capability, a binned default readout smaller than the full array, the sensor pixel mode as a
+ * request key, and a JPEG size in the maximum-resolution stream map that is clearly larger than the binned readout.
+ */
+@RequiresApi(31)
+fun CameraCharacteristics.getHighResolutionPhotoSize(): CameraSize? {
+    val hasMaxResolution = get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR) == true
+    if (!hasMaxResolution || !supportsSensorPixelMode()) return null
+    val sizes = get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+            ?.getOutputSizes(ImageFormat.JPEG)
+            ?.map { CameraSize(it.width, it.height) }
+            ?: return null
+    return HighResolution.pickSize(sizes, getBinnedStream())
+}
+
 /** Closest focus distance in diopters (1 over metres); 0 for a fixed-focus lens or when the camera reports none. */
 @RequiresApi(21)
 fun CameraCharacteristics.getMinimumFocusDiopters(): Float {

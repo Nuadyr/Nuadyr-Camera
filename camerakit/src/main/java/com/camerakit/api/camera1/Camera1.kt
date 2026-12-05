@@ -134,6 +134,11 @@ class Camera1(eventsDelegate: CameraEvents) :
     override fun setZoomStop(ratio: Float) {
     }
 
+    // Camera1 has no full-resolution mode.
+    @Synchronized
+    override fun setHighResolution(on: Boolean) {
+    }
+
     @Synchronized
     override fun setPhotoSize(size: CameraSize) {
         val camera = camera

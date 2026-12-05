@@ -34,4 +34,11 @@ interface CameraAttributes {
     val lenses: List<LensInfo>
         get() = emptyList()
 
+    /**
+     * The JPEG size of the full-resolution mode of the main lens (see [com.camerakit.api.camera2.ext.HighResolution]),
+     * or null when the camera has none. Camera2 only.
+     */
+    val highResolutionPhotoSize: CameraSize?
+        get() = null
+
 }

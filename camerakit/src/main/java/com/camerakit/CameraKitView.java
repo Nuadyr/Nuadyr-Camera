@@ -125,6 +125,13 @@ public class CameraKitView extends GestureLayout {
         default void onSubjectTooClose(boolean tooClose, @Nullable Float betterZoomStop) {
         }
 
+        /**
+         * The camera refused the full-resolution still after it opened; it is no longer available on this camera.
+         * Read {@link CameraKitView#isHighResolutionAvailable()} again.
+         */
+        default void onHighResolutionChanged() {
+        }
+
     }
 
     /**
@@ -266,6 +273,7 @@ public class CameraKitView extends GestureLayout {
     private int mFlash;
     private int mExposureCompensation;
     private float mZoomStop = 1f;
+    private boolean mHighResolution = false;
     private int mFocus;
     private float mZoomFactor;
     private int mSensorPreset;
@@ -397,6 +405,18 @@ public class CameraKitView extends GestureLayout {
                     public void run() {
                         if (mCameraListener != null) {
                             mCameraListener.onSubjectTooClose(tooClose, betterZoomStop);
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onHighResolutionChanged() {
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mCameraListener != null) {
+                            mCameraListener.onHighResolutionChanged();
                         }
                     }
                 });
@@ -578,6 +598,7 @@ public class CameraKitView extends GestureLayout {
         setFlash(mFlash);
         setExposureCompensation(mExposureCompensation);
         setZoomStop(mZoomStop);
+        setHighResolution(mHighResolution);
         setImageMegaPixels(mImageMegaPixels);
 
         cameraFacing = getFacing() == CameraKit.FACING_BACK ? CameraFacing.BACK : CameraFacing.FRONT;
@@ -916,6 +937,29 @@ public class CameraKitView extends GestureLayout {
     public void setZoomStop(float ratio) {
         mZoomStop = ratio;
         mCameraPreview.setZoomStop(ratio);
+    }
+
+    /**
+     * Switch the full-resolution still on or off. It only has an effect while the main lens (1x) is selected on a
+     * camera that offers it ({@link #isHighResolutionAvailable()}); every other photo stays on the binned readout.
+     * It is kept across camera restarts.
+     */
+    public void setHighResolution(boolean on) {
+        mHighResolution = on;
+        mCameraPreview.setHighResolution(on);
+    }
+
+    /** @return true when the last call to {@link #setHighResolution(boolean)} asked for it */
+    public boolean isHighResolution() {
+        return mHighResolution;
+    }
+
+    /**
+     * @return true when the open camera can take a full-resolution still on its main lens (a sensor with a larger
+     * readout than the binned one and the camera's ultra high resolution mode) and has not refused to
+     */
+    public boolean isHighResolutionAvailable() {
+        return mCameraPreview.isHighResolutionAvailable();
     }
 
     /** @return the stop last asked for with {@link #setZoomStop(float)}; 1 by default */

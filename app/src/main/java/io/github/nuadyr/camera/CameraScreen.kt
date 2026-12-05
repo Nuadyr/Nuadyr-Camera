@@ -207,6 +207,9 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
     val settings = remember { CameraSettings(context) }
     val hostView = LocalView.current
 
+    // The HQ switch is a setting; the camera keeps it across restarts and applies it only on the main lens.
+    LaunchedEffect(settings.hqOn) { controller.setHighResolution(settings.hqOn) }
+
     var busy by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableIntStateOf(NO_COUNTDOWN) }
     var screenFlashLit by remember { mutableStateOf(false) }
@@ -393,7 +396,7 @@ private fun CameraContent(shutterKeys: ShutterKeys) {
                     onTick = { hostView.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK) },
                 )
             }
-            OptionsBar(settings = settings)
+            OptionsBar(settings = settings, controller = controller)
             ControlBar(
                 controller = controller,
                 busy = busy && secondsLeft == NO_COUNTDOWN,
@@ -637,9 +640,9 @@ private fun zoomLabel(ratio: Float): String =
         stringResource(R.string.zoom_stop_fraction, ratio)
     }
 
-/** Timer and Grid (text buttons that state their setting) and Level (an icon-only switch). */
+/** Timer and Grid (text buttons that state their setting), Level and HQ (icon-only switches). */
 @Composable
-private fun OptionsBar(settings: CameraSettings) {
+private fun OptionsBar(settings: CameraSettings, controller: CameraController) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -665,6 +668,13 @@ private fun OptionsBar(settings: CameraSettings) {
         }
         Slot {
             LevelButton(on = settings.levelOn, onToggle = settings::toggleLevel)
+        }
+        // HQ belongs to the main lens, so it is only there at 1x on the rear camera. The slot stays reserved, so the
+        // other buttons do not move when the lens changes.
+        Slot {
+            if (controller.mainLensSelected) {
+                HqButton(on = settings.hqOn, available = controller.hqAvailable, onToggle = settings::toggleHq)
+            }
         }
     }
 }

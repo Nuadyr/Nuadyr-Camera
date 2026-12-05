@@ -29,6 +29,7 @@ Requires **Android 15 (API 35) or newer**.
 - **Flash and screen flash**: rear flash where the hardware exists; on the front camera the screen turns white for the shot.
 - **Volume keys** take a photo.
 - **Front and rear cameras** with a flip button that cannot overlap camera starts.
+- **HQ button**: an icon-only switch next to Level, shown at 1×. When your phone offers it, photos from the main lens are taken at the sensor's full resolution (for example 50 MP instead of the binned 12.5 MP). HQ photos are bigger and take longer to save; they get the same per-shot pass as every other photo (done in strips so a 50 MP photo fits in memory). On a phone without such a mode the button is dimmed.
 - **Per-lens awareness**: optical stabilisation, flash, closest focus and photo size follow the lens in use, with a banner when a subject is closer than the lens can focus.
 
 ## Privacy
