@@ -65,7 +65,7 @@ Requires **Android 15 (API 35) or newer**. Releases are signed with one key, so 
 
 [Obtainium](https://github.com/ImranR98/Obtainium) installs apps straight from GitHub releases and tells you when a new version is out.
 
-<a href="https://obtainium://add/https://github.com/Nuadyr/Nuadyr-Camera"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get Nuadyr Camera on Obtainium" height="55"></a>
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Nuadyr/Nuadyr-Camera"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get Nuadyr Camera on Obtainium" height="55"></a>
 
 Or open Obtainium, tap **Add App** and paste `https://github.com/Nuadyr/Nuadyr-Camera`. Each release has a single APK, so the default settings pick the right file.
 
