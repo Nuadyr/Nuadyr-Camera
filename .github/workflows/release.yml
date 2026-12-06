@@ -1,9 +1,9 @@
 name: Release
 
-# One button for a release. Run it from the Actions tab (Release > Run workflow) on main.
+# One button for a release. Run it from the Actions tab (Release > Run workflow) on the default branch.
 #
 #   1. Checks the four signing secrets exist, so nothing is linted or tagged for a release that cannot be signed.
-#   2. Runs ktlint with auto-fix over the Kotlin sources and commits what it changed to main. Anything it cannot fix
+#   2. Runs ktlint with auto-fix over the Kotlin sources and commits what it changed to that branch. Anything it cannot fix
 #      stops the release.
 #   3. Works out the next version from the latest vMAJOR.MINOR.PATCH tag, logs the previous and the new one, and
 #      tags the commit.
@@ -14,7 +14,7 @@ name: Release
 # build and the shared publishing script only accept MAJOR.MINOR.PATCH. Pick "major" to jump to the next X.0.0 early.
 #
 # Needs the repository secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD (see build.yml). The
-# ktlint commit is pushed with the built-in token, so main must allow pushes from GitHub Actions.
+# ktlint commit is pushed with the built-in token, so the default branch must allow pushes from GitHub Actions.
 on:
   workflow_dispatch:
     inputs:
@@ -51,10 +51,12 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - name: Release only from main
+      - name: Release only from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Run the Release workflow on main (it was started on $GITHUB_REF)."
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Run the Release workflow on $DEFAULT_BRANCH (it was started on $GITHUB_REF)."
             exit 1
           fi
 
@@ -98,8 +100,8 @@ jobs:
             echo "ktlint changed nothing." | tee -a "$GITHUB_STEP_SUMMARY"
           else
             git commit -q -m "Format Kotlin with ktlint"
-            git push
-            echo "ktlint fixed $(git show --stat --format= HEAD | tail -n 1 | sed 's/^ *//') and the fixes are committed to main." | tee -a "$GITHUB_STEP_SUMMARY"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+            echo "ktlint fixed $(git show --stat --format= HEAD | tail -n 1 | sed 's/^ *//') and the fixes are committed to ${GITHUB_REF_NAME}." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: ktlint check
