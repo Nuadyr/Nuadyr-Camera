@@ -11,13 +11,14 @@ object ExifPatcher {
 
     /** What [patch] changed. */
     class Report(
-            val patched: Set<String>,
-            /** Tags the camera did not write at all: the correction could not be made. */
-            val missing: Set<String> = emptySet(),
-            /** Tags left as they were: an ISO the camera wrote that is already larger. */
-            val kept: Set<String> = emptySet(),
-            /** Tags that exist in a shape this patcher does not rewrite (not a single SHORT/LONG or RATIONAL). */
-            val skipped: Set<String> = emptySet())
+        val patched: Set<String>,
+        /** Tags the camera did not write at all: the correction could not be made. */
+        val missing: Set<String> = emptySet(),
+        /** Tags left as they were: an ISO the camera wrote that is already larger. */
+        val kept: Set<String> = emptySet(),
+        /** Tags that exist in a shape this patcher does not rewrite (not a single SHORT/LONG or RATIONAL). */
+        val skipped: Set<String> = emptySet(),
+    )
 
     const val ISO = "ISOSpeedRatings"
     const val FOCAL_LENGTH = "FocalLength"
@@ -58,9 +59,13 @@ object ExifPatcher {
                 if (entry == null) missing.add(ISO)
                 val existing = if (entry != null) readWhole(jpeg, order, entry) else null
                 if (entry != null) {
-                    if (existing != null && iso <= existing) kept.add(ISO)
-                    else if (writeWhole(jpeg, order, entry, iso)) patched.add(ISO)
-                    else skipped.add(ISO)
+                    if (existing != null && iso <= existing) {
+                        kept.add(ISO)
+                    } else if (writeWhole(jpeg, order, entry, iso)) {
+                        patched.add(ISO)
+                    } else {
+                        skipped.add(ISO)
+                    }
                 }
             }
             if (equivalent != null) {
@@ -131,8 +136,16 @@ object ExifPatcher {
     private fun writeWhole(jpeg: ByteArray, order: Order, entry: Int, value: Int): Boolean {
         if (order.u32(jpeg, entry + 4) != 1) return false
         return when (order.u16(jpeg, entry + 2)) {
-            TYPE_SHORT -> if (value in 0..0xFFFF) { order.put16(jpeg, entry + 8, value); true } else false
-            TYPE_LONG -> { order.put32(jpeg, entry + 8, value); true }
+            TYPE_SHORT -> if (value in 0..0xFFFF) {
+                order.put16(jpeg, entry + 8, value)
+                true
+            } else {
+                false
+            }
+            TYPE_LONG -> {
+                order.put32(jpeg, entry + 8, value)
+                true
+            }
             else -> false
         }
     }
@@ -165,13 +178,25 @@ object ExifPatcher {
         fun put16(b: ByteArray, at: Int, value: Int) {
             val high = ((value shr 8) and 0xFF).toByte()
             val low = (value and 0xFF).toByte()
-            if (bigEndian) { b[at] = high; b[at + 1] = low } else { b[at] = low; b[at + 1] = high }
+            if (bigEndian) {
+                b[at] = high
+                b[at + 1] = low
+            } else {
+                b[at] = low
+                b[at + 1] = high
+            }
         }
 
         fun put32(b: ByteArray, at: Int, value: Int) {
             val high = (value ushr 16) and 0xFFFF
             val low = value and 0xFFFF
-            if (bigEndian) { put16(b, at, high); put16(b, at + 2, low) } else { put16(b, at, low); put16(b, at + 2, high) }
+            if (bigEndian) {
+                put16(b, at, high)
+                put16(b, at + 2, low)
+            } else {
+                put16(b, at, low)
+                put16(b, at + 2, high)
+            }
         }
 
         companion object {

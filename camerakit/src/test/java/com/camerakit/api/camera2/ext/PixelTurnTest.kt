@@ -27,7 +27,8 @@ class PixelTurnTest {
     @Test
     fun quarterTurnClockwise() {
         val t = PixelTurn.clockwise(picture(), 3, 2, 90)
-        assertEquals(2, t.width); assertEquals(3, t.height)
+        assertEquals(2, t.width)
+        assertEquals(3, t.height)
         // 1 2 3 / 4 5 6 turned clockwise: 4 1 / 5 2 / 6 3
         assertEquals(listOf(4, 1, 5, 2, 6, 3), ids(t))
     }
@@ -35,14 +36,16 @@ class PixelTurnTest {
     @Test
     fun halfTurn() {
         val t = PixelTurn.clockwise(picture(), 3, 2, 180)
-        assertEquals(3, t.width); assertEquals(2, t.height)
+        assertEquals(3, t.width)
+        assertEquals(2, t.height)
         assertEquals(listOf(6, 5, 4, 3, 2, 1), ids(t))
     }
 
     @Test
     fun threeQuarterTurnClockwise() {
         val t = PixelTurn.clockwise(picture(), 3, 2, 270)
-        assertEquals(2, t.width); assertEquals(3, t.height)
+        assertEquals(2, t.width)
+        assertEquals(3, t.height)
         // 3 6 / 2 5 / 1 4
         assertEquals(listOf(3, 6, 2, 5, 1, 4), ids(t))
     }
@@ -76,18 +79,23 @@ class PixelTurnTest {
         val height = 45
         val src = ByteArray(width * height * 4)
         for (p in 0 until width * height) {
-            src[p * 4] = (p % 251).toByte(); src[p * 4 + 1] = (p / 251).toByte(); src[p * 4 + 2] = 7; src[p * 4 + 3] = 9
+            src[p * 4] = (p % 251).toByte()
+            src[p * 4 + 1] = (p / 251).toByte()
+            src[p * 4 + 2] = 7
+            src[p * 4 + 3] = 9
         }
         fun pixel(bytes: ByteArray, w: Int, x: Int, y: Int) = (0 until 4).map { bytes[(y * w + x) * 4 + it] }
         for (degrees in intArrayOf(90, 180, 270)) {
             val t = PixelTurn.clockwise(src, width, height, degrees)
-            for (y in 0 until height) for (x in 0 until width) {
-                val (toX, toY) = when (degrees) {
-                    90 -> (height - 1 - y) to x
-                    180 -> (width - 1 - x) to (height - 1 - y)
-                    else -> y to (width - 1 - x)
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val (toX, toY) = when (degrees) {
+                        90 -> (height - 1 - y) to x
+                        180 -> (width - 1 - x) to (height - 1 - y)
+                        else -> y to (width - 1 - x)
+                    }
+                    assertEquals(pixel(src, width, x, y), pixel(t.pixels, t.width, toX, toY))
                 }
-                assertEquals(pixel(src, width, x, y), pixel(t.pixels, t.width, toX, toY))
             }
         }
     }

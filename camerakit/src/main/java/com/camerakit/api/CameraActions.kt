@@ -44,5 +44,4 @@ interface CameraActions {
      * was released mid-shot), so the caller does not have to wait for a timeout to find out.
      */
     fun capturePhoto(callback: (jpeg: ByteArray?) -> Unit)
-
 }

@@ -30,14 +30,13 @@ class LatencyTracker {
 
     /** One shot's lag, in milliseconds from the press. */
     class ShutterLag(
-            val shotNumber: Int,
-            val pressToFire: Long,
-            val fireToResult: Long,
-            val resultToJpeg: Long,
-            val total: Long
+        val shotNumber: Int,
+        val pressToFire: Long,
+        val fireToResult: Long,
+        val resultToJpeg: Long,
+        val total: Long,
     ) {
-        override fun toString(): String =
-                "shot #$shotNumber total=$total ms (press to still $pressToFire, still $fireToResult, hand-over $resultToJpeg)"
+        override fun toString(): String = "shot #$shotNumber total=$total ms (press to still $pressToFire, still $fireToResult, hand-over $resultToJpeg)"
     }
 
     // First frame.
@@ -175,8 +174,7 @@ class LatencyTracker {
     }
 
     /** What is worth keeping between launches, as text; [restore] reads it back. */
-    fun snapshot(): String =
-            "v1;frame=$frameIntervalMillis;skip=$skipStreak;slow=$slowStreak;ack=${acks.joinToString(",")}"
+    fun snapshot(): String = "v1;frame=$frameIntervalMillis;skip=$skipStreak;slow=$slowStreak;ack=${acks.joinToString(",")}"
 
     /** Reads a [snapshot]. Anything that does not parse is ignored and leaves the tracker as it was. */
     fun restore(text: String?) {

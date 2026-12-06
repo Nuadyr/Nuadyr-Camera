@@ -13,9 +13,9 @@ import kotlin.math.roundToInt
  * @param equivalentFocalLength the 35 mm equivalent focal length, rounded to whole millimetres
  */
 class StillMetadata(
-        val iso: Int?,
-        val focalLengthMm: Float?,
-        val equivalentFocalLength: Int?
+    val iso: Int?,
+    val focalLengthMm: Float?,
+    val equivalentFocalLength: Int?,
 )
 
 /** The sums behind [StillMetadata], kept apart from the camera so they can be tested without one. */
@@ -31,8 +31,7 @@ object StillMetadataBuilder {
      * The ISO of a still: [sensitivity] (the analogue gain the sensor ran at) times the post-RAW boost. Null when the
      * camera reported no sensitivity. A missing boost means none.
      */
-    fun iso(sensitivity: Int?, postRawBoost: Int?): Int? =
-            totalIso(sensitivity, postRawBoost)?.coerceIn(1L, MAX_EXIF_ISO.toLong())?.toInt()
+    fun iso(sensitivity: Int?, postRawBoost: Int?): Int? = totalIso(sensitivity, postRawBoost)?.coerceIn(1L, MAX_EXIF_ISO.toLong())?.toInt()
 
     /** The ISO before the EXIF limit is applied; null when the camera reported no sensitivity. */
     fun totalIso(sensitivity: Int?, postRawBoost: Int?): Long? {
@@ -42,8 +41,7 @@ object StillMetadataBuilder {
     }
 
     /** True when [iso] had to be cut to fit the EXIF tag, so the saved value is lower than the real one. */
-    fun isClipped(sensitivity: Int?, postRawBoost: Int?): Boolean =
-            (totalIso(sensitivity, postRawBoost) ?: 0L) > MAX_EXIF_ISO
+    fun isClipped(sensitivity: Int?, postRawBoost: Int?): Boolean = (totalIso(sensitivity, postRawBoost) ?: 0L) > MAX_EXIF_ISO
 
     /**
      * The 35 mm equivalent focal length of a still, rounded (never cut off).
@@ -60,11 +58,11 @@ object StillMetadataBuilder {
      * @param stopRatio the zoom ratio at which the lens in use is reached on its own
      */
     fun equivalent(
-            resultFocalMm: Float?,
-            profileFocalMm: Float,
-            profileEquivalent: Float,
-            appliedZoom: Float?,
-            stopRatio: Float
+        resultFocalMm: Float?,
+        profileFocalMm: Float,
+        profileEquivalent: Float,
+        appliedZoom: Float?,
+        stopRatio: Float,
     ): Int? {
         if (profileFocalMm <= 0f || profileEquivalent <= 0f) return null
         val focal = if (resultFocalMm != null && resultFocalMm > 0f) resultFocalMm else profileFocalMm

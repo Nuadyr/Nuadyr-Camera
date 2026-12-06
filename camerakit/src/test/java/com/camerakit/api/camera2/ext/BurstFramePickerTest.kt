@@ -72,18 +72,18 @@ class BurstFramePickerTest {
     }
 
     /** One pass of a 3 x 3 box blur, the smear of a shaky exposure in miniature. */
-    private fun blur(source: ByteArray, width: Int, height: Int): ByteArray {
-        return plane(width, height) { x, y ->
-            var sum = 0
-            var n = 0
-            for (dy in -1..1) for (dx in -1..1) {
+    private fun blur(source: ByteArray, width: Int, height: Int): ByteArray = plane(width, height) { x, y ->
+        var sum = 0
+        var n = 0
+        for (dy in -1..1) {
+            for (dx in -1..1) {
                 val xx = (x + dx).coerceIn(0, width - 1)
                 val yy = (y + dy).coerceIn(0, height - 1)
                 sum += source[yy * width + xx].toInt() and 0xFF
                 n++
             }
-            sum / n
         }
+        sum / n
     }
 
     @Test

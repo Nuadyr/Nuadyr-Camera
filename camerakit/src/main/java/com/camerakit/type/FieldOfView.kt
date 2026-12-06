@@ -28,8 +28,7 @@ class FieldOfView(val longSideDegrees: Float, val shortSideDegrees: Float, val d
         return if (outerTan <= 0f) 0f else innerTan / outerTan
     }
 
-    override fun toString(): String =
-            "%.1f x %.1f deg (diagonal %.1f)".format(longSideDegrees, shortSideDegrees, diagonalDegrees)
+    override fun toString(): String = "%.1f x %.1f deg (diagonal %.1f)".format(longSideDegrees, shortSideDegrees, diagonalDegrees)
 
     companion object {
         private const val HALF = 2f
@@ -41,9 +40,10 @@ class FieldOfView(val longSideDegrees: Float, val shortSideDegrees: Float, val d
         fun of(frameLongMm: Float, frameShortMm: Float, focalLengthMm: Float): FieldOfView? {
             if (frameLongMm <= 0f || frameShortMm <= 0f || focalLengthMm <= 0f) return null
             return FieldOfView(
-                    angle(frameLongMm, focalLengthMm),
-                    angle(frameShortMm, focalLengthMm),
-                    angle(hypot(frameLongMm, frameShortMm), focalLengthMm))
+                angle(frameLongMm, focalLengthMm),
+                angle(frameShortMm, focalLengthMm),
+                angle(hypot(frameLongMm, frameShortMm), focalLengthMm),
+            )
         }
 
         /**
@@ -68,7 +68,6 @@ class FieldOfView(val longSideDegrees: Float, val shortSideDegrees: Float, val d
             return of(frameLong, frameShort, focalLengthMm)
         }
 
-        private fun angle(extentMm: Float, focalLengthMm: Float): Float =
-                Math.toDegrees(2.0 * atan(extentMm / (2.0 * focalLengthMm))).toFloat()
+        private fun angle(extentMm: Float, focalLengthMm: Float): Float = Math.toDegrees(2.0 * atan(extentMm / (2.0 * focalLengthMm))).toFloat()
     }
 }

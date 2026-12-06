@@ -9,9 +9,9 @@ import android.hardware.camera2.*
 import android.hardware.camera2.params.MeteringRectangle
 import android.media.ImageReader
 import android.os.SystemClock
-import androidx.annotation.RequiresApi
 import android.util.Log
 import android.view.Surface
+import androidx.annotation.RequiresApi
 import com.camerakit.api.CameraApi
 import com.camerakit.api.CameraAttributes
 import com.camerakit.api.CameraEvents
@@ -27,12 +27,13 @@ import com.camerakit.type.LensInfo
 @RequiresApi(21)
 @SuppressWarnings("MissingPermission")
 class Camera2(eventsDelegate: CameraEvents, context: Context) :
-        CameraApi, CameraEvents by eventsDelegate {
+    CameraApi,
+    CameraEvents by eventsDelegate {
 
     override val cameraHandler: CameraHandler = CameraHandler.get()
 
     private val cameraManager: CameraManager =
-            context.getSystemService(CAMERA_SERVICE) as CameraManager
+        context.getSystemService(CAMERA_SERVICE) as CameraManager
 
     private var cameraDevice: CameraDevice? = null
     private var cameraAttributes: CameraAttributes? = null
@@ -46,6 +47,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // What auto exposure last metered on the preview: the input of the handheld shutter cap (see ExposureCap).
     private var meteredExposureNs = 0L
     private var meteredIso = 0
+
     // When that metering arrived (uptime): a sample older than ExposureCap.METERING_MAX_AGE_MILLIS is not used.
     private var meteredAtMillis = 0L
 
@@ -78,19 +80,21 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // Watches the metering of the running preview to tell a very dark scene from the rest. The edge sharpening of
     // stills follows it automatically (see applyNoiseAndEdge).
     private val lowLightDetector = LowLightDetector(
-            enterIso = VERY_LOW_LIGHT_ENTER_ISO,
-            exitIso = VERY_LOW_LIGHT_EXIT_ISO,
-            enterExposureNs = VERY_LOW_LIGHT_ENTER_EXPOSURE_NS,
-            exitExposureNs = VERY_LOW_LIGHT_EXIT_EXPOSURE_NS)
+        enterIso = VERY_LOW_LIGHT_ENTER_ISO,
+        exitIso = VERY_LOW_LIGHT_EXIT_ISO,
+        enterExposureNs = VERY_LOW_LIGHT_ENTER_EXPOSURE_NS,
+        exitExposureNs = VERY_LOW_LIGHT_EXIT_EXPOSURE_NS,
+    )
 
     // Decides the edge enhancement of stills. It watches the same metering as [lowLightDetector] but turns the lighter
     // edge mode on in a dim room already, so sharpening does not bring out the noise of a dark corner. It changes
     // nothing else: the low light burst is still decided by [lowLightDetector] alone.
     private val dimSceneDetector = LowLightDetector(
-            enterIso = DIM_SCENE_ENTER_ISO,
-            exitIso = DIM_SCENE_EXIT_ISO,
-            enterExposureNs = DIM_SCENE_ENTER_EXPOSURE_NS,
-            exitExposureNs = DIM_SCENE_EXIT_EXPOSURE_NS)
+        enterIso = DIM_SCENE_ENTER_ISO,
+        exitIso = DIM_SCENE_EXIT_ISO,
+        enterExposureNs = DIM_SCENE_ENTER_EXPOSURE_NS,
+        exitExposureNs = DIM_SCENE_EXIT_EXPOSURE_NS,
+    )
 
     // The binned readout of the open camera (see BinnedStream): sizes are limited to it.
     private var binnedStream: BinnedStream = BinnedStream.UNKNOWN
@@ -135,7 +139,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // camera answers. What is learned is kept per camera between launches.
     private val latency = LatencyTracker()
     private val latencyPrefs: SharedPreferences =
-            context.applicationContext.getSharedPreferences(LATENCY_PREFS, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(LATENCY_PREFS, Context.MODE_PRIVATE)
     private var previewRequestedAt = 0L
     private var precaptureStartedAt = 0L
     private var precaptureSawSearching = false
@@ -147,6 +151,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private val jpegWarmup = JpegWarmup()
     private var framesSinceSession = 0
     private var warmupAnnounce = false
+
     @Volatile
     private var deferredShot = false
     private val warmupWatchdog = Runnable { onWarmupTimeout() }
@@ -167,12 +172,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // The region is the face (active array pixels) the preview request currently asks autofocus to use, and the
     // reported face is the one (as a share of the frame) the app was last told about.
     private var faceDetectMode = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+
     // No grace frames: once the face is lost or leaves the start-point radius, return to the camera's own AF.
     private val faceTracker = FaceTracker(maxMissedFrames = 1)
     private var faceRegion: FaceBox? = null
     private var reportedFace: FaceBox? = null
+
     // When the autofocus region was last put on the request (right or wrong), so a moving face is not sent every frame.
     private var faceSteeredAt = 0L
+
     // The active array of the open camera as a box; cleared with the characteristics it came from.
     @Volatile
     private var activeArrayBox: FaceBox? = null
@@ -181,7 +189,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     // checked while the first preview runs: the switch ratio of each lens is searched for and then remembered per
     // camera and lens in [calibrationPrefs]. The app keeps its controls blocked meanwhile (onCalibrationChanged).
     private val calibrationPrefs: SharedPreferences =
-            context.applicationContext.getSharedPreferences(CALIBRATION_PREFS, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(CALIBRATION_PREFS, Context.MODE_PRIVATE)
     private var calibrationCameraId: String? = null
     private var calibrating = false
     private val calibrationQueue = ArrayDeque<Int>()
@@ -205,7 +213,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     override fun open(facing: CameraFacing) {
         cameraFacing = facing
         val cameraId = cameraManager.getCameraId(facing)
-                ?: throw IllegalStateException("This device has no $facing camera")
+            ?: throw IllegalStateException("This device has no $facing camera")
         Log.i("Camera2", "Opening the $facing camera (id $cameraId)")
         val cameraCharacteristics = cameraManager.getCameraCharacteristics(cameraId)
         openCameraId = cameraId
@@ -214,7 +222,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val binnedStream = cameraCharacteristics.getBinnedStream()
         // A LEGACY camera often reports a lowest ISO of 100 whatever the real one is: no scaling for it (see IsoScale).
         isoScaleLegacy = cameraCharacteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL) ==
-                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
         val isoScale = IsoScale.factor(cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.lower, isoScaleLegacy)
         logicalIsoScale = isoScale
         // The detectors and the metering belong to the camera that was open: a new camera starts from nothing.
@@ -228,8 +236,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         Log.i("Camera2", "Low light ISO limits scaled by $isoScale")
         highResolutionFailed = false
         highResolutionSize = if (facing == CameraFacing.BACK) cameraCharacteristics.getHighResolutionPhotoSize() else null
-        Log.i("Camera2", "High resolution still: ${highResolutionSize?.let { "${it.width}x${it.height}" } ?: "not offered"} " +
-                "(binned ${binnedStream.activeArray}, full ${binnedStream.fullResolution})")
+        Log.i(
+            "Camera2",
+            "High resolution still: ${highResolutionSize?.let { "${it.width}x${it.height}" } ?: "not offered"} " +
+                "(binned ${binnedStream.activeArray}, full ${binnedStream.fullResolution})",
+        )
         if (facing == CameraFacing.BACK) {
             // Which condition fails, for the logical camera and for every lens behind it.
             Log.i("Camera2", "High resolution check, camera $cameraId: ${cameraCharacteristics.describeHighResolution()}")
@@ -254,48 +265,60 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         }
     }
 
-    private fun openDevice(cameraId: String,
-                           facing: CameraFacing,
-                           cameraCharacteristics: CameraCharacteristics,
-                           binnedStream: BinnedStream,
-                           zoomStops: ZoomStops) {
+    private fun openDevice(
+        cameraId: String,
+        facing: CameraFacing,
+        cameraCharacteristics: CameraCharacteristics,
+        binnedStream: BinnedStream,
+        zoomStops: ZoomStops,
+    ) {
         try {
-            cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
-                override fun onOpened(cameraDevice: CameraDevice) {
-                    this@Camera2.binnedStream = binnedStream
-                    this@Camera2.zoomStops = zoomStops
-                    lastActivePhysicalId = null
-                    this@Camera2.cameraDevice = cameraDevice
-                    this@Camera2.cameraCharacteristics = cameraCharacteristics
-                    activeArrayBox = null
-                    val cameraAttributes = Attributes(cameraCharacteristics, facing, binnedStream, zoomStops,
-                            buildLensInfo(cameraCharacteristics), highResolutionSize)
-                    this@Camera2.cameraAttributes = cameraAttributes
-                    lensInfo = cameraAttributes.lenses
-                    logLensInfo()
-                    Log.i("Camera2", "The $facing camera is open")
-                    // Before the camera is reported open, so the app blocks its controls before its first frame.
-                    onCalibrationChanged(calibrating)
-                    if (calibrating) cameraHandler.postDelayed(calibrationTimeout, CALIBRATION_TIMEOUT_MILLIS)
-                    onCameraOpened(cameraAttributes)
-                }
+            cameraManager.openCamera(
+                cameraId,
+                object : CameraDevice.StateCallback() {
+                    override fun onOpened(cameraDevice: CameraDevice) {
+                        this@Camera2.binnedStream = binnedStream
+                        this@Camera2.zoomStops = zoomStops
+                        lastActivePhysicalId = null
+                        this@Camera2.cameraDevice = cameraDevice
+                        this@Camera2.cameraCharacteristics = cameraCharacteristics
+                        activeArrayBox = null
+                        val cameraAttributes = Attributes(
+                            cameraCharacteristics,
+                            facing,
+                            binnedStream,
+                            zoomStops,
+                            buildLensInfo(cameraCharacteristics),
+                            highResolutionSize,
+                        )
+                        this@Camera2.cameraAttributes = cameraAttributes
+                        lensInfo = cameraAttributes.lenses
+                        logLensInfo()
+                        Log.i("Camera2", "The $facing camera is open")
+                        // Before the camera is reported open, so the app blocks its controls before its first frame.
+                        onCalibrationChanged(calibrating)
+                        if (calibrating) cameraHandler.postDelayed(calibrationTimeout, CALIBRATION_TIMEOUT_MILLIS)
+                        onCameraOpened(cameraAttributes)
+                    }
 
-                override fun onDisconnected(cameraDevice: CameraDevice) {
-                    Log.w("Camera2", "The $facing camera was disconnected")
-                    cameraDevice.close()
-                    this@Camera2.cameraDevice = null
-                    this@Camera2.captureSession = null
-                    onCameraClosed()
-                }
+                    override fun onDisconnected(cameraDevice: CameraDevice) {
+                        Log.w("Camera2", "The $facing camera was disconnected")
+                        cameraDevice.close()
+                        this@Camera2.cameraDevice = null
+                        this@Camera2.captureSession = null
+                        onCameraClosed()
+                    }
 
-                override fun onError(cameraDevice: CameraDevice, error: Int) {
-                    Log.e("Camera2", "The $facing camera reported error $error")
-                    cameraDevice.close()
-                    this@Camera2.cameraDevice = null
-                    this@Camera2.captureSession = null
-                    onCameraError()
-                }
-            }, cameraHandler)
+                    override fun onError(cameraDevice: CameraDevice, error: Int) {
+                        Log.e("Camera2", "The $facing camera reported error $error")
+                        cameraDevice.close()
+                        this@Camera2.cameraDevice = null
+                        this@Camera2.captureSession = null
+                        onCameraError()
+                    }
+                },
+                cameraHandler,
+            )
         } catch (e: Exception) {
             // Thrown on the camera thread, where nobody would see it: report it instead of waiting for ever.
             Log.e("Camera2", "Could not open the $facing camera", e)
@@ -390,11 +413,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * refuses it (see [retryRegularPreview]) smaller ones are tried, and if all are refused the app is told through
      * [onPreviewError] rather than being left waiting for a first frame that will never come.
      */
-    private fun startRegularPreview(cameraDevice: CameraDevice,
-                                    surfaceTexture: SurfaceTexture,
-                                    surface: Surface,
-                                    imageReader: ImageReader,
-                                    attempt: Int = 0) {
+    private fun startRegularPreview(
+        cameraDevice: CameraDevice,
+        surfaceTexture: SurfaceTexture,
+        surface: Surface,
+        imageReader: ImageReader,
+        attempt: Int = 0,
+    ) {
         val generation = ++sessionGeneration
         resetWarmup()
         // A refused full-resolution session is not a size problem: HQ is dropped and the binned session starts instead.
@@ -444,10 +469,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * The camera refused the session with the full-resolution JPEG stream. HQ is switched off for this camera, the app
      * is told, and the session is started again with the binned reader, so the preview comes back and photos work.
      */
-    private fun abandonHighResolution(cameraDevice: CameraDevice,
-                                      surfaceTexture: SurfaceTexture,
-                                      surface: Surface,
-                                      generation: Int) {
+    private fun abandonHighResolution(
+        cameraDevice: CameraDevice,
+        surfaceTexture: SurfaceTexture,
+        surface: Surface,
+        generation: Int,
+    ) {
         if (generation != sessionGeneration) return // stopped or released in the meantime
         Log.w("Camera2", "The camera refused the full-resolution session; the binned readout is used instead")
         highResolutionFailed = true
@@ -469,11 +496,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * of at most 8 MP. Each keeps the aspect ratio. A step that changes nothing is skipped; when none is left the
      * app is told the preview failed.
      */
-    private fun retryRegularPreview(cameraDevice: CameraDevice,
-                                    surfaceTexture: SurfaceTexture,
-                                    surface: Surface,
-                                    attempt: Int,
-                                    generation: Int) {
+    private fun retryRegularPreview(
+        cameraDevice: CameraDevice,
+        surfaceTexture: SurfaceTexture,
+        surface: Surface,
+        attempt: Int,
+        generation: Int,
+    ) {
         if (generation != sessionGeneration) return // stopped or released in the meantime
         val attributes = cameraAttributes
         val currentPreview = requestedPreviewSize
@@ -655,10 +684,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /** True when the next photo is a full-resolution one: HQ is on, the camera offers it and the main lens is the stop. */
-    private fun highResolutionActive(): Boolean =
-            highResolutionWanted && !highResolutionFailed && highResolutionSize != null &&
-                    cameraFacing == CameraFacing.BACK &&
-                    kotlin.math.abs(zoomStops.nearest(zoomRatio) - ZoomStops.MAIN_RATIO) < RATIO_EPSILON
+    private fun highResolutionActive(): Boolean = highResolutionWanted &&
+        !highResolutionFailed &&
+        highResolutionSize != null &&
+        cameraFacing == CameraFacing.BACK &&
+        kotlin.math.abs(zoomStops.nearest(zoomRatio) - ZoomStops.MAIN_RATIO) < RATIO_EPSILON
 
     /**
      * The camera refused a full-resolution still: HQ is off for this camera until it is opened again, the app is told,
@@ -734,8 +764,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /** True while a shot, or the warm-up still ahead of one, is in progress. */
-    private fun captureBusy(): Boolean =
-            captureState != STATE_PREVIEW || burst != null || photoCallback != null || jpegWarmup.isRunning || deferredShot
+    private fun captureBusy(): Boolean = captureState != STATE_PREVIEW || burst != null || photoCallback != null || jpegWarmup.isRunning || deferredShot
 
     /**
      * Re-sends the running preview request so the viewfinder moves to the lens straight away. Later photos pick the
@@ -767,8 +796,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /** The ratio to send: the closest stop, or the ratio being tried while a lens is calibrated. */
-    private fun requestedRatio(): Float =
-            hysteresisProbe?.candidate ?: calibration?.candidate ?: zoomStops.nearest(zoomRatio)
+    private fun requestedRatio(): Float = hysteresisProbe?.candidate ?: calibration?.candidate ?: zoomStops.nearest(zoomRatio)
 
     /**
      * Decides which lens stops still need calibrating for this camera. Remembered ratios are applied to the stops
@@ -776,9 +804,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * A lens that was tried and could not be calibrated is remembered as the negative of its estimate, so that it is
      * not tried again at every launch (it is tried again if the estimate changes).
      */
-    private fun prepareCalibration(cameraId: String,
-                                   stops: ZoomStops,
-                                   characteristics: CameraCharacteristics): ZoomStops {
+    private fun prepareCalibration(
+        cameraId: String,
+        stops: ZoomStops,
+        characteristics: CameraCharacteristics,
+    ): ZoomStops {
         cameraHandler.removeCallbacks(calibrationTimeout)
         calibration = null
         calibrationQueue.clear()
@@ -789,7 +819,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         calibrating = false
         calibrationCameraId = cameraId
         zoomRatioUpper = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
-                ?: ZoomStops.MAIN_RATIO
+            ?: ZoomStops.MAIN_RATIO
 
         var result = stops
         if (stops.hasChoice) {
@@ -826,8 +856,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
     private fun downKey(cameraId: String, physicalId: String) = "$cameraId/$physicalId/down"
 
-    private fun calibrationKey(cameraId: String, stops: ZoomStops, index: Int) =
-            "$cameraId/${stops.physicalIds[index]}"
+    private fun calibrationKey(cameraId: String, stops: ZoomStops, index: Int) = "$cameraId/${stops.physicalIds[index]}"
 
     /** Feeds one preview result to the lens calibration, if one is running. */
     private fun stepCalibration(result: CaptureResult) {
@@ -933,8 +962,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             is LensHysteresisProbe.Step.Found -> {
                 val up = zoomStops.ratios.getOrElse(index) { step.ratio }
                 val limit = if (step.reachedFloor) " (at least, the search stopped there)" else ""
-                Log.i("Camera2", "Lens $index switches up at ${up}x and down at ${step.ratio}x$limit: " +
-                        "hysteresis ${"%.1f".format((up - step.ratio).coerceAtLeast(0f))}x")
+                Log.i(
+                    "Camera2",
+                    "Lens $index switches up at ${up}x and down at ${step.ratio}x$limit: " +
+                        "hysteresis ${"%.1f".format((up - step.ratio).coerceAtLeast(0f))}x",
+                )
                 storeDown(index, step.ratio)
                 zoomStops = zoomStops.withDownRatio(index, step.ratio)
                 hysteresisProbe = null
@@ -978,9 +1010,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val active = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: return
         if (active != lastActivePhysicalId) {
             lastActivePhysicalId = active
-            Log.i("Camera2", "Active lens $active at zoom ${zoomStops.nearest(zoomRatio)}x " +
+            Log.i(
+                "Camera2",
+                "Active lens $active at zoom ${zoomStops.nearest(zoomRatio)}x " +
                     "(the stop expects ${zoomStops.physicalIdOf(zoomRatio)}) " +
-                    "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)}")
+                    "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)}",
+            )
         }
     }
 
@@ -1037,10 +1072,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         deferredShot = false
         stillMetadata = null
         // Three 50 MP frames would not fit in memory, and the assist only picks one of them: a full-resolution shot is single.
-        assistedShot = !imageReaderHighResolution && LowLightAssist.shouldAssist(
+        assistedShot = !imageReaderHighResolution &&
+            LowLightAssist.shouldAssist(
                 veryLowLight = lowLightDetector.isLowLight,
                 flashOn = effectiveFlash() == CameraFlash.ON,
-                rearCamera = cameraFacing == CameraFacing.BACK)
+                rearCamera = cameraFacing == CameraFacing.BACK,
+            )
 
         // Autofocus is neither locked nor waited for: continuous AF keeps running, and the still goes out as soon as
         // the rear camera has metered the exposure, or at once on the front camera.
@@ -1056,7 +1093,8 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (effectiveFlash() == CameraFlash.ON) return true
         return when (lastAeState) {
             CaptureResult.CONTROL_AE_STATE_CONVERGED,
-            CaptureResult.CONTROL_AE_STATE_LOCKED -> false
+            CaptureResult.CONTROL_AE_STATE_LOCKED,
+            -> false
             else -> true
         }
     }
@@ -1073,10 +1111,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         // shot instead.
         try {
             // The torch is set BEFORE the trigger so the pre-capture meters under the light the still will have.
-            previewRequestBuilder.set(CaptureRequest.FLASH_MODE, when (effectiveFlash()) {
-                CameraFlash.ON -> CaptureRequest.FLASH_MODE_TORCH
-                else -> CaptureRequest.FLASH_MODE_OFF
-            })
+            previewRequestBuilder.set(
+                CaptureRequest.FLASH_MODE,
+                when (effectiveFlash()) {
+                    CameraFlash.ON -> CaptureRequest.FLASH_MODE_TORCH
+                    else -> CaptureRequest.FLASH_MODE_OFF
+                },
+            )
             previewRequestBuilder.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
             captureState = STATE_WAITING_PRECAPTURE
             precaptureStartedAt = SystemClock.uptimeMillis()
@@ -1124,10 +1165,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                 captureBuilder.set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
             }
             applyContinuousAf(captureBuilder)
-            captureBuilder.set(CaptureRequest.FLASH_MODE, when (effectiveFlash()) {
-                CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
-                else -> CaptureRequest.FLASH_MODE_OFF
-            })
+            captureBuilder.set(
+                CaptureRequest.FLASH_MODE,
+                when (effectiveFlash()) {
+                    CameraFlash.ON -> CaptureRequest.FLASH_MODE_SINGLE
+                    else -> CaptureRequest.FLASH_MODE_OFF
+                },
+            )
             applyStillQuality(captureBuilder)
             applyExposureCompensation(captureBuilder)
             if (!highResolutionShot) applyZoom(captureBuilder)
@@ -1147,22 +1191,26 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             cameraHandler.postDelayed({
                 try {
                     latency.onStillFired(SystemClock.uptimeMillis())
-                    captureSession.capture(captureBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
-                        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                            latency.onStillResult(SystemClock.uptimeMillis())
-                            logStillResult(result)
-                            stillMetadata = stillMetadataOf(result)
-                            returnToPreview()
-                        }
+                    captureSession.capture(
+                        captureBuilder.build(),
+                        object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                                latency.onStillResult(SystemClock.uptimeMillis())
+                                logStillResult(result)
+                                stillMetadata = stillMetadataOf(result)
+                                returnToPreview()
+                            }
 
-                        // A failed still must hand the preview request back too. No JPEG will follow it, so the shot
-                        // fails now.
-                        override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                            returnToPreview()
-                            failShot("The camera failed the still (reason ${failure.reason})")
-                            if (highResolutionShot) disableHighResolution("the full-resolution still failed")
-                        }
-                    }, cameraHandler)
+                            // A failed still must hand the preview request back too. No JPEG will follow it, so the shot
+                            // fails now.
+                            override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                                returnToPreview()
+                                failShot("The camera failed the still (reason ${failure.reason})")
+                                if (highResolutionShot) disableHighResolution("the full-resolution still failed")
+                            }
+                        },
+                        cameraHandler,
+                    )
                 } catch (e: Exception) {
                     Log.e("Camera2", "Still capture failed", e)
                     returnToPreview()
@@ -1181,6 +1229,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     /** The frames of one assisted shot. Its counters are only changed on the camera thread. */
     private class Burst(val session: CameraCaptureSession, val builder: CaptureRequest.Builder) {
         val jpegs = ArrayList<ByteArray>()
+
         // The capture result of each frame, in the order the results arrived (the order the JPEGs arrive in).
         val metadata = ArrayList<StillMetadata?>()
         var startedAt = 0L
@@ -1216,20 +1265,24 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         armBurstWatchdog(burst)
         latency.onStillFired(SystemClock.uptimeMillis())
         try {
-            burst.session.capture(burst.builder.build(), object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    latency.onStillResult(SystemClock.uptimeMillis())
-                    logStillResult(result)
-                    burst.metadata.add(stillMetadataOf(result))
-                    burst.completed++
-                    advanceBurst(burst)
-                }
+            burst.session.capture(
+                burst.builder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                        latency.onStillResult(SystemClock.uptimeMillis())
+                        logStillResult(result)
+                        burst.metadata.add(stillMetadataOf(result))
+                        burst.completed++
+                        advanceBurst(burst)
+                    }
 
-                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                    burst.failed++
-                    advanceBurst(burst)
-                }
-            }, cameraHandler)
+                    override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                        burst.failed++
+                        advanceBurst(burst)
+                    }
+                },
+                cameraHandler,
+            )
         } catch (e: Exception) {
             Log.e("Camera2", "Burst frame could not be fired", e)
             burst.failed++
@@ -1270,8 +1323,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         val timeLeft = LowLightAssist.BURST_TIMEOUT_MILLIS - (SystemClock.uptimeMillis() - burst.startedAt)
         if (burst.failed == 0 &&
-                burst.requested < LowLightAssist.BURST_FRAMES &&
-                timeLeft > LowLightAssist.FRAME_TIMEOUT_MILLIS) {
+            burst.requested < LowLightAssist.BURST_FRAMES &&
+            timeLeft > LowLightAssist.FRAME_TIMEOUT_MILLIS
+        ) {
             fireBurstFrame(burst)
         } else {
             finishBurst(burst)
@@ -1313,8 +1367,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         val stats = jpegs.map { JpegFrameStats.measure(it) ?: FrameStats(-1.0, -1.0) }
         val index = BurstFramePicker.pickBest(stats).coerceIn(0, jpegs.size - 1)
-        Log.i("Camera2", "Burst: ${jpegs.size} frames, sharpness=${stats.map { "%.4f".format(it.sharpness) }} " +
-                "luma=${stats.map { "%.1f".format(it.meanLuma) }} kept=$index")
+        Log.i(
+            "Camera2",
+            "Burst: ${jpegs.size} frames, sharpness=${stats.map { "%.4f".format(it.sharpness) }} " +
+                "luma=${stats.map { "%.1f".format(it.meanLuma) }} kept=$index",
+        )
         return jpegs[index]
     }
 
@@ -1336,8 +1393,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         val characteristics = cameraCharacteristics ?: return
         applyNoiseAndEdge(builder, characteristics)
-        setHighQuality(builder, characteristics, CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,
-                CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
+        setHighQuality(
+            builder,
+            characteristics,
+            CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,
+            CaptureRequest.HOT_PIXEL_MODE,
+            CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY,
+        )
         // Shading, aberration and tonemap are left to the camera's own still template, so the photo keeps the look
         // the camera tuned for the viewfinder instead of ours.
         if (characteristics.supportsZsl()) {
@@ -1348,11 +1410,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         }
     }
 
-    private fun setHighQuality(builder: CaptureRequest.Builder,
-                               characteristics: CameraCharacteristics,
-                               available: CameraCharacteristics.Key<IntArray>,
-                               key: CaptureRequest.Key<Int>,
-                               mode: Int) {
+    private fun setHighQuality(
+        builder: CaptureRequest.Builder,
+        characteristics: CameraCharacteristics,
+        available: CameraCharacteristics.Key<IntArray>,
+        key: CaptureRequest.Key<Int>,
+        mode: Int,
+    ) {
         if (characteristics.supportsMode(available, mode)) {
             builder.set(key, mode)
         }
@@ -1375,13 +1439,18 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun applyStabilization(builder: CaptureRequest.Builder) {
         val characteristics = cameraCharacteristics ?: return
         // Electronic stabilisation crops and shifts the frame, which fights the lens: keep it off.
-        if (characteristics.supportsMode(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
-                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)) {
+        if (characteristics.supportsMode(
+                CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+            )
+        ) {
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         }
         if (wantsOpticalStabilization(characteristics)) {
-            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+            builder.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON,
+            )
         } else {
             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, null)
         }
@@ -1410,15 +1479,23 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val dark = STILL_AUTO_TUNING && dimSceneDetector.isLowLight
 
         val noiseMode = characteristics.firstSupportedMode(
-                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, *STILL_NOISE_REDUCTION_ORDER)
+            CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+            *STILL_NOISE_REDUCTION_ORDER,
+        )
         if (noiseMode != null) builder.set(CaptureRequest.NOISE_REDUCTION_MODE, noiseMode)
 
         val edgeMode = if (dark) {
-            characteristics.firstSupportedMode(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
-                    CaptureRequest.EDGE_MODE_FAST, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+            characteristics.firstSupportedMode(
+                CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                CaptureRequest.EDGE_MODE_FAST,
+                CaptureRequest.EDGE_MODE_HIGH_QUALITY,
+            )
         } else {
-            characteristics.firstSupportedMode(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
-                    CaptureRequest.EDGE_MODE_HIGH_QUALITY, CaptureRequest.EDGE_MODE_FAST)
+            characteristics.firstSupportedMode(
+                CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                CaptureRequest.EDGE_MODE_HIGH_QUALITY,
+                CaptureRequest.EDGE_MODE_FAST,
+            )
         }
         if (edgeMode != null) builder.set(CaptureRequest.EDGE_MODE, edgeMode)
     }
@@ -1478,14 +1555,24 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (!characteristics.supportsManualSensor()) return false
         val isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return false
         val exposureRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return false
-        val plan = ExposureCap.plan(meteredExposureNs, meteredIso, ExposureCap.HANDHELD_SHUTTER_CAP_NS,
-                isoRange.lower, isoRange.upper, exposureRange.lower, exposureRange.upper) ?: return false
+        val plan = ExposureCap.plan(
+            meteredExposureNs,
+            meteredIso,
+            ExposureCap.HANDHELD_SHUTTER_CAP_NS,
+            isoRange.lower,
+            isoRange.upper,
+            exposureRange.lower,
+            exposureRange.upper,
+        ) ?: return false
 
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
         builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, plan.exposureNs)
         builder.set(CaptureRequest.SENSOR_SENSITIVITY, plan.iso)
-        Log.i("Camera2", "Shutter cap: metered ${meteredExposureNs / NANOS_PER_MILLI}ms iso $meteredIso -> " +
-                "${plan.exposureNs / NANOS_PER_MILLI}ms iso ${plan.iso}")
+        Log.i(
+            "Camera2",
+            "Shutter cap: metered ${meteredExposureNs / NANOS_PER_MILLI}ms iso $meteredIso -> " +
+                "${plan.exposureNs / NANOS_PER_MILLI}ms iso ${plan.iso}",
+        )
         return true
     }
 
@@ -1496,8 +1583,10 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun applyHighIsoNoiseReduction(builder: CaptureRequest.Builder) {
         val characteristics = cameraCharacteristics ?: return
         val mode = characteristics.firstSupportedMode(
-                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY, CaptureRequest.NOISE_REDUCTION_MODE_FAST) ?: return
+            CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
+            CaptureRequest.NOISE_REDUCTION_MODE_FAST,
+        ) ?: return
         builder.set(CaptureRequest.NOISE_REDUCTION_MODE, mode)
     }
 
@@ -1510,20 +1599,34 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val activeId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
         val profile = (if (activeId != null) lensProfiles[activeId] else null) ?: currentLensProfile()
         val resultFocal = result.get(CaptureResult.LENS_FOCAL_LENGTH)
-        if (StillMetadataBuilder.isClipped(result.get(CaptureResult.SENSOR_SENSITIVITY),
-                        result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST))) {
+        if (StillMetadataBuilder.isClipped(
+                result.get(CaptureResult.SENSOR_SENSITIVITY),
+                result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST),
+            )
+        ) {
             Log.w("Camera2", "The ISO of this still is above ${StillMetadataBuilder.MAX_EXIF_ISO}: the EXIF value is cut to fit")
         }
         val applied = result.get(CaptureResult.CONTROL_ZOOM_RATIO)
         val stopIndex = if (activeId != null) zoomStops.physicalIds.indexOf(activeId) else -1
         val stopRatio = zoomStops.ratios.getOrNull(stopIndex) ?: ZoomStops.MAIN_RATIO
         return StillMetadata(
-                iso = StillMetadataBuilder.iso(
-                        result.get(CaptureResult.SENSOR_SENSITIVITY),
-                        result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)),
-                focalLengthMm = resultFocal,
-                equivalentFocalLength = if (profile == null) null else StillMetadataBuilder.equivalent(
-                        resultFocal, profile.focalLengthMm, profile.equivalentFocalLength, applied, stopRatio))
+            iso = StillMetadataBuilder.iso(
+                result.get(CaptureResult.SENSOR_SENSITIVITY),
+                result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST),
+            ),
+            focalLengthMm = resultFocal,
+            equivalentFocalLength = if (profile == null) {
+                null
+            } else {
+                StillMetadataBuilder.equivalent(
+                    resultFocal,
+                    profile.focalLengthMm,
+                    profile.equivalentFocalLength,
+                    applied,
+                    stopRatio,
+                )
+            },
+        )
     }
 
     /**
@@ -1537,8 +1640,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             return
         }
         val report = ExifPatcher.patch(jpeg, metadata.iso, metadata.focalLengthMm, metadata.equivalentFocalLength)
-        Log.i("Camera2", "EXIF fix: iso=${metadata.iso} focal=${metadata.focalLengthMm} mm " +
-                "35mm=${metadata.equivalentFocalLength} mm, written: ${report.patched}")
+        Log.i(
+            "Camera2",
+            "EXIF fix: iso=${metadata.iso} focal=${metadata.focalLengthMm} mm " +
+                "35mm=${metadata.equivalentFocalLength} mm, written: ${report.patched}",
+        )
         if (report.missing.isNotEmpty()) {
             Log.w("Camera2", "EXIF fix: the camera wrote no ${report.missing} tag, so that correction was dropped")
         }
@@ -1552,12 +1658,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         // The lens and the boost are only worth a word when the camera reports them (a boost of 100 is none).
         val lens = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)?.let { "lens=$it " } ?: ""
         val boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)
-                ?.takeIf { it != StillMetadataBuilder.POST_RAW_BOOST_NONE }?.let { "boost=$it " } ?: ""
-        Log.i("Camera2", "Still: ${lens}exposure=${exposureMs}ms iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} $boost" +
+            ?.takeIf { it != StillMetadataBuilder.POST_RAW_BOOST_NONE }?.let { "boost=$it " } ?: ""
+        Log.i(
+            "Camera2",
+            "Still: ${lens}exposure=${exposureMs}ms iso=${result.get(CaptureResult.SENSOR_SENSITIVITY)} $boost" +
                 "aperture=${result.get(CaptureResult.LENS_APERTURE)} " +
                 "ois=${result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)} " +
                 "nr=${result.get(CaptureResult.NOISE_REDUCTION_MODE)} edge=${result.get(CaptureResult.EDGE_MODE)} " +
-                "af=${result.get(CaptureResult.CONTROL_AF_STATE)} focus=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}")
+                "af=${result.get(CaptureResult.CONTROL_AF_STATE)} focus=${result.get(CaptureResult.LENS_FOCUS_DISTANCE)}",
+        )
     }
 
     /** Ends the shot's use of the preview request: the flash goes back off and the repeating preview resumes. */
@@ -1584,13 +1693,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         // white and back to green on every frame whose partial result lacks it, so such a result says nothing.
         val afState = result.get(CaptureResult.CONTROL_AF_STATE) ?: return
         val focused = afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
-                afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+            afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
         if (focused != focusLocked) {
             focusLocked = focused
             onFocusChanged(focused)
         }
     }
-
 
     // ---------------------------------------------------------------------------------------------------------------
     // Per-lens facts
@@ -1603,16 +1711,15 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     }
 
     /** Everything known per zoom stop, put together for the app. */
-    private fun buildLensInfo(characteristics: CameraCharacteristics): List<LensInfo> {
-        return LensInfoBuilder.build(
-                stops = zoomStops,
-                profiles = lensProfiles,
-                ownProfile = ownLensProfile,
-                logicalFlash = characteristics.hasFlashUnit(),
-                logicalStabilisation = characteristics.supportsOpticalStabilization(),
-                stabilisationFromLens = OIS_FROM_PHYSICAL_LENS && characteristics.acceptsOpticalStabilizationKey(),
-                photoSize = { lens -> photoSizeFor(lens) })
-    }
+    private fun buildLensInfo(characteristics: CameraCharacteristics): List<LensInfo> = LensInfoBuilder.build(
+        stops = zoomStops,
+        profiles = lensProfiles,
+        ownProfile = ownLensProfile,
+        logicalFlash = characteristics.hasFlashUnit(),
+        logicalStabilisation = characteristics.supportsOpticalStabilization(),
+        stabilisationFromLens = OIS_FROM_PHYSICAL_LENS && characteristics.acceptsOpticalStabilizationKey(),
+        photoSize = { lens -> photoSizeFor(lens) },
+    )
 
     /** The JPEG size taken on [lens]: the app's target, limited to what the lens's own binned readout holds. */
     private fun photoSizeFor(lens: LensProfile?): CameraSize? {
@@ -1634,9 +1741,12 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         for (lens in lensInfo) {
             val closest = lens.closestFocusMetres?.let { "%.2f m".format(it) } ?: "fixed focus"
             val photo = lens.photoSize?.let { "${it.width}x${it.height}" } ?: "-"
-            Log.i("Camera2", "Lens ${lens.physicalId ?: "main"} at ${lens.zoomRatio}x: focal ${lens.focalLengthMm} mm, " +
+            Log.i(
+                "Camera2",
+                "Lens ${lens.physicalId ?: "main"} at ${lens.zoomRatio}x: focal ${lens.focalLengthMm} mm, " +
                     "field ${lens.fieldOfView()}, ois ${lens.opticalStabilisation}, flash ${lens.flash}, closest focus $closest, " +
-                    "photo $photo, switches down at ${lens.switchDownRatio}x")
+                    "photo $photo, switches down at ${lens.switchDownRatio}x",
+            )
         }
     }
 
@@ -1644,8 +1754,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
      * The flash to use for a shot. The app's choice, except on a lens that cannot use the flash (see
      * [LensInfoBuilder.flashPerLens]): there it is off, so a shot never asks for a flash the lens will not fire.
      */
-    private fun effectiveFlash(): CameraFlash =
-            if (flash == CameraFlash.ON && !flashUsableAtLens()) CameraFlash.OFF else flash
+    private fun effectiveFlash(): CameraFlash = if (flash == CameraFlash.ON && !flashUsableAtLens()) CameraFlash.OFF else flash
 
     private fun flashUsableAtLens(): Boolean {
         val index = zoomStops.ratios.indexOf(zoomStops.nearest(zoomRatio))
@@ -1692,7 +1801,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         activeArrayBox?.let { return it }
         val array = cameraCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
         return FaceBox(array.left.toFloat(), array.top.toFloat(), array.right.toFloat(), array.bottom.toFloat())
-                .also { activeArrayBox = it }
+            .also { activeArrayBox = it }
     }
 
     /**
@@ -1760,8 +1869,13 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             } else {
                 val left = face.left.toInt()
                 val top = face.top.toInt()
-                val region = MeteringRectangle(left, top, maxOf(1, face.right.toInt() - left),
-                        maxOf(1, face.bottom.toInt() - top), MeteringRectangle.METERING_WEIGHT_MAX)
+                val region = MeteringRectangle(
+                    left,
+                    top,
+                    maxOf(1, face.right.toInt() - left),
+                    maxOf(1, face.bottom.toInt() - top),
+                    MeteringRectangle.METERING_WEIGHT_MAX,
+                )
                 builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
             }
             session.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
@@ -1784,7 +1898,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         if (calibrating) return // the lens is being moved about, and the frames say nothing about the scene
         val afState = result.get(CaptureResult.CONTROL_AF_STATE)
         val unfocused = afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED ||
-                afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+            afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
         // The common frame: autofocus is fine and the hint is off. Nothing to look up, and the detector only needs
         // to know the run of "too close" frames is over.
         if (!unfocused && !tooCloseDetector.tooClose) {
@@ -1796,8 +1910,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         val atClosest = ClosestFocus.atClosest(result.get(CaptureResult.LENS_FOCUS_DISTANCE), lens?.minFocusDiopters ?: 0f)
         val tooClose = tooCloseDetector.onFrame(unfocused, atClosest) ?: return
         val better = if (tooClose) betterStopFor(activeId) else null
-        Log.i("Camera2", "Subject too close: $tooClose on lens ${activeId ?: "main"}, closest focus " +
-                "${lens?.closestFocusMetres}, a closer lens is at ${better}x")
+        Log.i(
+            "Camera2",
+            "Subject too close: $tooClose on lens ${activeId ?: "main"}, closest focus " +
+                "${lens?.closestFocusMetres}, a closer lens is at ${better}x",
+        )
         onSubjectTooClose(tooClose, better)
     }
 
@@ -1825,8 +1942,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
     private fun logFirstFrame() {
         val now = SystemClock.uptimeMillis()
         val sinceOpen = latency.onFirstFrame(now)
-        Log.i("Camera2", "Latency: the preview session showed its first frame after ${now - previewRequestedAt} ms" +
-                (if (sinceOpen != null) ", the camera ${sinceOpen} ms after it was opened" else ""))
+        Log.i(
+            "Camera2",
+            "Latency: the preview session showed its first frame after ${now - previewRequestedAt} ms" +
+                (if (sinceOpen != null) ", the camera $sinceOpen ms after it was opened" else ""),
+        )
     }
 
     /** Hands the JPEG to the app, and reports how long the shot took from the press. */
@@ -1873,17 +1993,21 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
             jpegWarmup.begin(SystemClock.uptimeMillis())
             warmupAnnounce = true
             cameraHandler.postDelayed(warmupWatchdog, WARMUP_TIMEOUT_MILLIS)
-            session.capture(builder.build(), object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    jpegWarmup.onResult(true, SystemClock.uptimeMillis())
-                    afterWarmupStep()
-                }
+            session.capture(
+                builder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                        jpegWarmup.onResult(true, SystemClock.uptimeMillis())
+                        afterWarmupStep()
+                    }
 
-                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                    jpegWarmup.onResult(false, SystemClock.uptimeMillis())
-                    afterWarmupStep()
-                }
-            }, cameraHandler)
+                    override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                        jpegWarmup.onResult(false, SystemClock.uptimeMillis())
+                        afterWarmupStep()
+                    }
+                },
+                cameraHandler,
+            )
         } catch (e: Exception) {
             Log.w("Camera2", "The JPEG warm-up still could not be taken", e)
             jpegWarmup.abandon(SystemClock.uptimeMillis())
@@ -1952,8 +2076,9 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                     val now = SystemClock.uptimeMillis()
                     if (aeState == CaptureResult.CONTROL_AE_STATE_SEARCHING) precaptureSawSearching = true
                     if (aeState == null ||
-                            aeState == CaptureResult.CONTROL_AE_STATE_PRECAPTURE ||
-                            aeState == CaptureRequest.CONTROL_AE_STATE_FLASH_REQUIRED) {
+                        aeState == CaptureResult.CONTROL_AE_STATE_PRECAPTURE ||
+                        aeState == CaptureRequest.CONTROL_AE_STATE_FLASH_REQUIRED
+                    ) {
                         if (aeState != null) {
                             latency.onPrecaptureAck(now)?.let { Log.i("Camera2", "Latency: pre-capture answered after $it ms") }
                             saveLatency()
@@ -1963,8 +2088,11 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
                         // The camera never reported the pre-capture state: shoot rather than wait for ever. The time
                         // is learned from how this camera answered before (see LatencyTracker).
                         val settled = !precaptureSawSearching
-                        Log.i("Camera2", "Latency: no pre-capture state after ${now - precaptureStartedAt} ms " +
-                                "(limit ${latency.precaptureTimeoutMillis()} ms, exposure ${if (settled) "settled" else "still searching"})")
+                        Log.i(
+                            "Camera2",
+                            "Latency: no pre-capture state after ${now - precaptureStartedAt} ms " +
+                                "(limit ${latency.precaptureTimeoutMillis()} ms, exposure ${if (settled) "settled" else "still searching"})",
+                        )
                         latency.onPrecaptureTimeout(settled)
                         saveLatency()
                         takeStill()
@@ -1997,7 +2125,6 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override fun onCaptureProgressed(session: CameraCaptureSession, request: CaptureRequest, partialResult: CaptureResult) {
             process(partialResult)
         }
-
     }
 
     companion object {
@@ -2028,7 +2155,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private const val VERY_LOW_LIGHT_ENTER_ISO = 1600
         private const val VERY_LOW_LIGHT_EXIT_ISO = 1000
         private const val VERY_LOW_LIGHT_ENTER_EXPOSURE_NS = 100_000_000L // 1/10 s
-        private const val VERY_LOW_LIGHT_EXIT_EXPOSURE_NS = 66_000_000L   // ~1/15 s
+        private const val VERY_LOW_LIGHT_EXIT_EXPOSURE_NS = 66_000_000L // ~1/15 s
 
         /**
          * A dim room (not very low light) already gets the lighter edge enhancement on stills: from these limits on,
@@ -2039,7 +2166,7 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         private const val DIM_SCENE_ENTER_ISO = 400
         private const val DIM_SCENE_EXIT_ISO = 250
         private const val DIM_SCENE_ENTER_EXPOSURE_NS = 25_000_000L // 1/40 s
-        private const val DIM_SCENE_EXIT_EXPOSURE_NS = 16_000_000L  // ~1/60 s
+        private const val DIM_SCENE_EXIT_EXPOSURE_NS = 16_000_000L // ~1/60 s
 
         /** Where what the camera's latency taught (see LatencyTracker) is remembered, per camera. */
         private const val LATENCY_PREFS = "nuadyr_latency"
@@ -2075,24 +2202,26 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
 
         private const val NANOS_PER_MILLI = 1_000_000L
 
-
         /**
          * Noise reduction modes for stills, first supported one wins. High quality first: a still is one frame with
          * none of the frame averaging the viewfinder gets, so it needs the camera's strongest noise reduction to
          * look as clean as the preview does.
          */
         private val STILL_NOISE_REDUCTION_ORDER = intArrayOf(
-                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
-                CaptureRequest.NOISE_REDUCTION_MODE_FAST,
-                CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
+            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
+            CaptureRequest.NOISE_REDUCTION_MODE_FAST,
+            CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL,
+        )
     }
 
-    private class Attributes(cameraCharacteristics: CameraCharacteristics,
-                             cameraFacing: CameraFacing,
-                             binnedStream: BinnedStream,
-                             zoomStops: ZoomStops,
-                             lensInfo: List<LensInfo>,
-                             highResolution: CameraSize?) : CameraAttributes {
+    private class Attributes(
+        cameraCharacteristics: CameraCharacteristics,
+        cameraFacing: CameraFacing,
+        binnedStream: BinnedStream,
+        zoomStops: ZoomStops,
+        lensInfo: List<LensInfo>,
+        highResolution: CameraSize?,
+    ) : CameraAttributes {
 
         override val facing: CameraFacing = cameraFacing
 
@@ -2114,7 +2243,5 @@ class Camera2(eventsDelegate: CameraEvents, context: Context) :
         override val lenses: List<LensInfo> = lensInfo
 
         override val highResolutionPhotoSize: CameraSize? = highResolution
-
     }
-
 }

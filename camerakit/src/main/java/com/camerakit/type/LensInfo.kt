@@ -20,23 +20,22 @@ package com.camerakit.type
  *     is its gain, the same on every phone (see [com.camerakit.api.camera2.ext.ShotPass.Options.isoGain])
  */
 data class LensInfo(
-        val zoomRatio: Float,
-        val physicalId: String? = null,
-        val focalLengthMm: Float = 0f,
-        val sensorWidthMm: Float = 0f,
-        val sensorHeightMm: Float = 0f,
-        val opticalStabilisation: Boolean = false,
-        val flash: Boolean = false,
-        val closestFocusMetres: Float? = null,
-        val photoSize: CameraSize? = null,
-        val switchDownRatio: Float? = null,
-        val lowestIso: Int = 0
+    val zoomRatio: Float,
+    val physicalId: String? = null,
+    val focalLengthMm: Float = 0f,
+    val sensorWidthMm: Float = 0f,
+    val sensorHeightMm: Float = 0f,
+    val opticalStabilisation: Boolean = false,
+    val flash: Boolean = false,
+    val closestFocusMetres: Float? = null,
+    val photoSize: CameraSize? = null,
+    val switchDownRatio: Float? = null,
+    val lowestIso: Int = 0,
 ) {
 
     /** The field of view of a frame with [aspectRatio] (width over height), null when the sensor or focal length is unknown. */
     @JvmOverloads
-    fun fieldOfView(aspectRatio: Float = DEFAULT_ASPECT_RATIO): FieldOfView? =
-            FieldOfView.ofCrop(sensorWidthMm, sensorHeightMm, focalLengthMm, aspectRatio)
+    fun fieldOfView(aspectRatio: Float = DEFAULT_ASPECT_RATIO): FieldOfView? = FieldOfView.ofCrop(sensorWidthMm, sensorHeightMm, focalLengthMm, aspectRatio)
 
     /** The hysteresis of the lens switch in zoom ratio, 0 when there is none or it was not measured. */
     val switchHysteresis: Float

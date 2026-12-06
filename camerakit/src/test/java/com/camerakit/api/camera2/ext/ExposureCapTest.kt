@@ -14,8 +14,7 @@ class ExposureCapTest {
     private val expMin = 10_000L
     private val expMax = 1_000_000_000L
 
-    private fun plan(exposureNs: Long, iso: Int, isoMax: Int = this.isoMax) =
-            ExposureCap.plan(exposureNs, iso, cap, isoMin, isoMax, expMin, expMax)
+    private fun plan(exposureNs: Long, iso: Int, isoMax: Int = this.isoMax) = ExposureCap.plan(exposureNs, iso, cap, isoMin, isoMax, expMin, expMax)
 
     @Test
     fun leavesAutoExposureAloneWhenTheShutterIsAlreadyFast() {

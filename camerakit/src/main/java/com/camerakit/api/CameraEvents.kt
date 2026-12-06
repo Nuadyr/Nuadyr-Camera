@@ -46,5 +46,4 @@ interface CameraEvents {
      * in the sensor's orientation), or null when there is none. Camera2 only.
      */
     fun onFaceChanged(face: FaceBox?) {}
-
 }

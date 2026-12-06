@@ -94,6 +94,5 @@ object PendingShots {
         }
     }
 
-    private fun directory(context: Context): File =
-        File(context.filesDir, DIRECTORY).also { it.mkdirs() }
+    private fun directory(context: Context): File = File(context.filesDir, DIRECTORY).also { it.mkdirs() }
 }

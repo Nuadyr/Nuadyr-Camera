@@ -90,11 +90,13 @@ object ShotPass {
      * [isoGain] is the shot's gain (see [isoGain]); null when the ISO or the lens's lowest ISO is unknown, and the
      * denoise then goes by the measurement alone.
      */
-    data class Options(val denoise: Boolean = DENOISE,
-                       val microContrast: Boolean = MICRO_CONTRAST,
-                       val chroma422: Boolean = CHROMA_422,
-                       val noiseSigma: Float? = null,
-                       val isoGain: Float? = null)
+    data class Options(
+        val denoise: Boolean = DENOISE,
+        val microContrast: Boolean = MICRO_CONTRAST,
+        val chroma422: Boolean = CHROMA_422,
+        val noiseSigma: Float? = null,
+        val isoGain: Float? = null,
+    )
 
     /** The noise level the last denoise measured, for the log; null when none was measured. */
     @Volatile
@@ -112,16 +114,19 @@ object ShotPass {
         private set
 
     /** A shot's gain: its [iso] over the [lowestIso] of the lens that took it. Null when either is not above 0. */
-    fun isoGain(iso: Int, lowestIso: Int): Float? =
-            if (iso > 0 && lowestIso > 0) iso.toFloat() / lowestIso else null
+    fun isoGain(iso: Int, lowestIso: Int): Float? = if (iso > 0 && lowestIso > 0) iso.toFloat() / lowestIso else null
 
     /** The noise level a shot at [isoGain] is expected to have (stabilised units), at most [MAX_SIGMA]. */
-    internal fun isoNoiseSigma(isoGain: Float): Float? =
-            if (isoGain.isFinite() && isoGain > 0f) (CLEAN_SIGMA * sqrt(isoGain)).coerceAtMost(MAX_SIGMA) else null
+    internal fun isoNoiseSigma(isoGain: Float): Float? = if (isoGain.isFinite() && isoGain > 0f) (CLEAN_SIGMA * sqrt(isoGain)).coerceAtMost(MAX_SIGMA) else null
 
     /** The level to denoise at: the larger of what was measured and what the ISO expects, null when neither exists. */
-    internal fun usedSigma(measured: Float?, expected: Float?): Float? =
-            if (measured == null) expected else if (expected == null) measured else maxOf(measured, expected)
+    internal fun usedSigma(measured: Float?, expected: Float?): Float? = if (measured == null) {
+        expected
+    } else if (expected == null) {
+        measured
+    } else {
+        maxOf(measured, expected)
+    }
 
     /**
      * Runs the pass in place on [rgba] (red, green, blue, alpha, one byte each, rows of [width] pixels with no padding).
@@ -284,10 +289,20 @@ object ShotPass {
                     val bl = luma[below + x - 1].toInt() and 0xFF
                     val bc = luma[below + x].toInt() and 0xFF
                     val br = luma[below + x + 1].toInt() and 0xFF
-                    if (clipped(tl) || clipped(tc) || clipped(tr) || clipped(ml) || clipped(mc) ||
-                        clipped(mr) || clipped(bl) || clipped(bc) || clipped(br)) continue
+                    if (clipped(tl) ||
+                        clipped(tc) ||
+                        clipped(tr) ||
+                        clipped(ml) ||
+                        clipped(mc) ||
+                        clipped(mr) ||
+                        clipped(bl) ||
+                        clipped(bc) ||
+                        clipped(br)
+                    ) {
+                        continue
+                    }
                     val response = STABILISED[tl] + STABILISED[tr] + STABILISED[bl] + STABILISED[br] -
-                            2f * (STABILISED[tc] + STABILISED[ml] + STABILISED[mr] + STABILISED[bc]) + 4f * STABILISED[mc]
+                        2f * (STABILISED[tc] + STABILISED[ml] + STABILISED[mr] + STABILISED[bc]) + 4f * STABILISED[mc]
                     histogram[minOf(HISTOGRAM_BINS, (abs(response) * BINS_PER_UNIT).toInt())]++
                 }
             }
@@ -313,8 +328,7 @@ object ShotPass {
     private fun clipped(luma: Int) = luma <= CLIP_LOW || luma >= CLIP_HIGH
 
     /** How much of the filtered picture a photo of this noise level gets, 0 for a clean one. */
-    internal fun denoiseAmount(sigma: Float): Float =
-            ((sigma - CLEAN_SIGMA) / (FULL_SIGMA - CLEAN_SIGMA)).coerceIn(0f, 1f) * DENOISE_MAX_AMOUNT
+    internal fun denoiseAmount(sigma: Float): Float = ((sigma - CLEAN_SIGMA) / (FULL_SIGMA - CLEAN_SIGMA)).coerceIn(0f, 1f) * DENOISE_MAX_AMOUNT
 
     /**
      * The bilateral denoise, in place. Weights come from the stabilised luma, the same for red, green and blue.
@@ -336,9 +350,11 @@ object ShotPass {
         val radius = DENOISE_RADIUS
         val size = 2 * radius + 1
         val spatial = FloatArray(size * size)
-        for (dy in -radius..radius) for (dx in -radius..radius) {
-            spatial[(dy + radius) * size + dx + radius] =
+        for (dy in -radius..radius) {
+            for (dx in -radius..radius) {
+                spatial[(dy + radius) * size + dx + radius] =
                     exp(-(dx * dx + dy * dy) / (2f * DENOISE_SPATIAL_SIGMA * DENOISE_SPATIAL_SIGMA))
+            }
         }
         // exp(-u^2 / 2) for a luma difference of u range units, in steps of 1 / RANGE_STEPS_PER_UNIT.
         val range = DENOISE_RANGE_FACTOR * maxOf(sigma, MIN_RANGE_SIGMA)
@@ -381,8 +397,7 @@ object ShotPass {
         }
     }
 
-    private fun blend(original: Int, filtered: Float, amount: Float): Byte =
-            clamp255((original + amount * (filtered - original) + 0.5f).toInt()).toByte()
+    private fun blend(original: Int, filtered: Float, amount: Float): Byte = clamp255((original + amount * (filtered - original) + 0.5f).toInt()).toByte()
 
     // ---- Stage 3: 8-bit 4:2:2 chroma ---------------------------------------------------------------------------
 
@@ -436,7 +451,13 @@ object ShotPass {
 
     // ---- Shared ------------------------------------------------------------------------------------------------
 
-    private fun clamp255(value: Int): Int = if (value < 0) 0 else if (value > MAX_VALUE) MAX_VALUE else value
+    private fun clamp255(value: Int): Int = if (value < 0) {
+        0
+    } else if (value > MAX_VALUE) {
+        MAX_VALUE
+    } else {
+        value
+    }
 
     /** Rows per parallel band. Fixed, so the output does not depend on the number of cores. */
     private const val BAND_ROWS = 64

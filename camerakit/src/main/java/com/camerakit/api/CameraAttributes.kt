@@ -40,5 +40,4 @@ interface CameraAttributes {
      */
     val highResolutionPhotoSize: CameraSize?
         get() = null
-
 }

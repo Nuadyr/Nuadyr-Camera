@@ -42,7 +42,7 @@ class NuadyrColors(
     val onBrand: Color,
     val onBrandSoft: Color,
     val inkSoft: Color,
-    val heading: Color
+    val heading: Color,
 )
 
 private val lightExtras = NuadyrColors(
@@ -52,7 +52,7 @@ private val lightExtras = NuadyrColors(
     onBrand = steel100,
     onBrandSoft = steel300,
     inkSoft = steel700,
-    heading = steel950
+    heading = steel950,
 )
 
 private val darkExtras = NuadyrColors(
@@ -62,7 +62,7 @@ private val darkExtras = NuadyrColors(
     onBrand = steel100,
     onBrandSoft = steel300,
     inkSoft = bone300,
-    heading = bone100
+    heading = bone100,
 )
 
 @Suppress("ktlint:standard:property-naming")
@@ -86,7 +86,7 @@ private val lightScheme = lightColorScheme(
     error = Color(0xFFC0262D),
     onError = Color.White,
     errorContainer = Color(0xFFFBE4E7),
-    onErrorContainer = Color(0xFF7A0F1F)
+    onErrorContainer = Color(0xFF7A0F1F),
 )
 
 private val darkScheme = darkColorScheme(
@@ -107,7 +107,7 @@ private val darkScheme = darkColorScheme(
     error = Color(0xFFFF3333),
     onError = steel950,
     errorContainer = Color(0xFF330000),
-    onErrorContainer = Color(0xFFFF6666)
+    onErrorContainer = Color(0xFFFF6666),
 )
 
 private val base = Typography()
@@ -116,7 +116,7 @@ private val base = Typography()
 private val nuadyrTypography = base.copy(
     titleLarge = base.titleLarge.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold),
     titleMedium = base.titleMedium.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold),
-    titleSmall = base.titleSmall.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
+    titleSmall = base.titleSmall.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold),
 )
 
 @Composable
@@ -126,7 +126,7 @@ fun NuadyrTheme(content: @Composable () -> Unit) {
         MaterialTheme(
             colorScheme = if (dark) darkScheme else lightScheme,
             typography = nuadyrTypography,
-            content = content
+            content = content,
         )
     }
 }

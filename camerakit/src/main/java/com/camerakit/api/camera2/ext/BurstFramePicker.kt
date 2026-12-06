@@ -36,9 +36,7 @@ object BurstFramePicker {
         return best
     }
 
-    private fun FrameStats.isUsable(): Boolean {
-        return !sharpness.isNaN() && !meanLuma.isNaN() && sharpness >= 0.0 && meanLuma >= 0.0
-    }
+    private fun FrameStats.isUsable(): Boolean = !sharpness.isNaN() && !meanLuma.isNaN() && sharpness >= 0.0 && meanLuma >= 0.0
 }
 
 /** Sharpness and brightness of a luma plane. Pure arithmetic, so it runs on the JVM in unit tests. */
@@ -63,10 +61,10 @@ object LumaMetrics {
             for (x in 1 until width - 1) {
                 val centre = luma[row + x].toInt() and 0xFF
                 val laplacian = 4 * centre -
-                        (luma[row + x - 1].toInt() and 0xFF) -
-                        (luma[row + x + 1].toInt() and 0xFF) -
-                        (luma[row - width + x].toInt() and 0xFF) -
-                        (luma[row + width + x].toInt() and 0xFF)
+                    (luma[row + x - 1].toInt() and 0xFF) -
+                    (luma[row + x + 1].toInt() and 0xFF) -
+                    (luma[row - width + x].toInt() and 0xFF) -
+                    (luma[row + width + x].toInt() and 0xFF)
                 energy += laplacian.toDouble() * laplacian
             }
         }
@@ -79,7 +77,5 @@ object LumaMetrics {
 object JpegBytes {
 
     /** True when [bytes] start with the JPEG start-of-image marker (FF D8). */
-    fun hasJpegHeader(bytes: ByteArray): Boolean {
-        return bytes.size > 4 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
-    }
+    fun hasJpegHeader(bytes: ByteArray): Boolean = bytes.size > 4 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
 }

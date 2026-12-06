@@ -15,9 +15,9 @@ import kotlin.math.roundToInt
  * It needs the camera to report the active physical lens. Without that it gives up and the estimate stays.
  */
 class TelephotoCalibration(
-        val estimate: Float,
-        private val expectedPhysicalId: String,
-        private val limit: Float
+    val estimate: Float,
+    private val expectedPhysicalId: String,
+    private val limit: Float,
 ) {
 
     sealed class Step {
@@ -81,7 +81,6 @@ class TelephotoCalibration(
         private const val MATCH_TOLERANCE = 0.02f
         private const val EPSILON = 0.001f
 
-        private fun roundToStep(value: Float): Float =
-                (value / ZoomStops.RATIO_STEP).roundToInt() * ZoomStops.RATIO_STEP
+        private fun roundToStep(value: Float): Float = (value / ZoomStops.RATIO_STEP).roundToInt() * ZoomStops.RATIO_STEP
     }
 }

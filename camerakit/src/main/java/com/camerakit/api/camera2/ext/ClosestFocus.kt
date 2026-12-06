@@ -22,8 +22,7 @@ object ClosestFocus {
      * True when the lens has run out of focus range at the close end: it reports a focus of [focusDiopters] and its
      * closest is [minFocusDiopters]. A fixed-focus lens (0) never is.
      */
-    fun atClosest(focusDiopters: Float?, minFocusDiopters: Float): Boolean =
-            minFocusDiopters > 0f && focusDiopters != null && focusDiopters >= minFocusDiopters * CLOSEST_FRACTION
+    fun atClosest(focusDiopters: Float?, minFocusDiopters: Float): Boolean = minFocusDiopters > 0f && focusDiopters != null && focusDiopters >= minFocusDiopters * CLOSEST_FRACTION
 
     /**
      * The index of the stop to suggest for a subject that is too close for the lens at [currentIndex], or null when no

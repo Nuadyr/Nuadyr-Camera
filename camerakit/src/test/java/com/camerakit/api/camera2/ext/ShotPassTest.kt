@@ -178,10 +178,14 @@ class ShotPassTest {
     fun edgesAndTextureDoNotInflateTheMeasuredLevel() {
         val (_, plain) = noisyRamp(200, 150, 4.0, 5L)
         val busy = plain.copyOf()
-        for (y in 0 until 150) for (x in 0 until 200) {
-            // A sparse hard vertical line on top of the noise: strong responses, but only a few of them.
-            if (x % 40 == 0) for (c in 0 until 3) {
-                busy[(y * 200 + x) * 4 + c] = ((busy[(y * 200 + x) * 4 + c].toInt() and 0xFF) + 60).coerceIn(0, 255).toByte()
+        for (y in 0 until 150) {
+            for (x in 0 until 200) {
+                // A sparse hard vertical line on top of the noise: strong responses, but only a few of them.
+                if (x % 40 == 0) {
+                    for (c in 0 until 3) {
+                        busy[(y * 200 + x) * 4 + c] = ((busy[(y * 200 + x) * 4 + c].toInt() and 0xFF) + 60).coerceIn(0, 255).toByte()
+                    }
+                }
             }
         }
         val a = ShotPass.estimateNoise(plain, 200, 150)!!.toDouble()
@@ -261,17 +265,23 @@ class ShotPassTest {
     @Test
     fun aFinePatternMuchStrongerThanTheNoiseSurvives() {
         val (_, noisy) = noisyRamp(200, 150, 3.0, 13L)
-        for (y in 0 until 150) for (x in 0 until 200) {
-            if (y / 2 % 2 == 0) for (c in 0 until 3) {
-                noisy[(y * 200 + x) * 4 + c] = ((noisy[(y * 200 + x) * 4 + c].toInt() and 0xFF) + 40).coerceIn(0, 255).toByte()
+        for (y in 0 until 150) {
+            for (x in 0 until 200) {
+                if (y / 2 % 2 == 0) {
+                    for (c in 0 until 3) {
+                        noisy[(y * 200 + x) * 4 + c] = ((noisy[(y * 200 + x) * 4 + c].toInt() and 0xFF) + 40).coerceIn(0, 255).toByte()
+                    }
+                }
             }
         }
         val out = noisy.copyOf()
         ShotPass.apply(out, 200, 150, denoiseOnly)
         var lines = 0.0
         var gaps = 0.0
-        for (y in 20 until 130) for (x in 20 until 180) {
-            if (y / 2 % 2 == 0) lines += out.channel(200, x, y, 0) else gaps += out.channel(200, x, y, 0)
+        for (y in 20 until 130) {
+            for (x in 20 until 180) {
+                if (y / 2 % 2 == 0) lines += out.channel(200, x, y, 0) else gaps += out.channel(200, x, y, 0)
+            }
         }
         // About half of the 40 level pattern is left on a smooth ramp: it is detail, not noise.
         assertTrue((lines - gaps) / (110 * 160 / 2.0) > 15.0)
@@ -372,10 +382,10 @@ class ShotPassTest {
         return cb to cr
     }
 
-    private fun lumaOf(rgba: ByteArray, width: Int, x: Int, y: Int): Int {
-        return (77 * rgba.channel(width, x, y, 0) + 150 * rgba.channel(width, x, y, 1) +
-                29 * rgba.channel(width, x, y, 2) + 128) shr 8
-    }
+    private fun lumaOf(rgba: ByteArray, width: Int, x: Int, y: Int): Int = (
+        77 * rgba.channel(width, x, y, 0) + 150 * rgba.channel(width, x, y, 1) +
+            29 * rgba.channel(width, x, y, 2) + 128
+        ) shr 8
 
     @Test
     fun greyStaysExactlyGrey() {
@@ -445,10 +455,12 @@ class ShotPassTest {
         val sigma = ShotPass.MICRO_CONTRAST_SIGMA
         val kernel = FloatArray(size * size)
         var total = 0f
-        for (ky in -radius..radius) for (kx in -radius..radius) {
-            val w = Math.exp((-(kx * kx + ky * ky) / (2f * sigma * sigma)).toDouble()).toFloat()
-            kernel[(ky + radius) * size + kx + radius] = w
-            total += w
+        for (ky in -radius..radius) {
+            for (kx in -radius..radius) {
+                val w = Math.exp((-(kx * kx + ky * ky) / (2f * sigma * sigma)).toDouble()).toFloat()
+                kernel[(ky + radius) * size + kx + radius] = w
+                total += w
+            }
         }
         for (i in kernel.indices) kernel[i] /= total
         val luma = FloatArray(width * height) { i ->
@@ -456,16 +468,20 @@ class ShotPassTest {
             (77f * (rgba[p].toInt() and 0xFF) + 150f * (rgba[p + 1].toInt() and 0xFF) + 29f * (rgba[p + 2].toInt() and 0xFF)) / 256f
         }
         val out = rgba.copyOf()
-        for (y in 0 until height) for (x in 0 until width) {
-            var sum = 0f
-            for (ky in -radius..radius) for (kx in -radius..radius) {
-                sum += kernel[(ky + radius) * size + kx + radius] *
-                        luma[(y + ky).coerceIn(0, height - 1) * width + (x + kx).coerceIn(0, width - 1)]
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                var sum = 0f
+                for (ky in -radius..radius) {
+                    for (kx in -radius..radius) {
+                        sum += kernel[(ky + radius) * size + kx + radius] *
+                            luma[(y + ky).coerceIn(0, height - 1) * width + (x + kx).coerceIn(0, width - 1)]
+                    }
+                }
+                val delta = ((luma[y * width + x] - sum) * ShotPass.MICRO_CONTRAST_AMOUNT).toInt()
+                    .coerceIn(-ShotPass.MICRO_CONTRAST_MAX_DELTA, ShotPass.MICRO_CONTRAST_MAX_DELTA)
+                val p = (y * width + x) * 4
+                for (c in 0 until 3) out[p + c] = ((out[p + c].toInt() and 0xFF) + delta).coerceIn(0, 255).toByte()
             }
-            val delta = ((luma[y * width + x] - sum) * ShotPass.MICRO_CONTRAST_AMOUNT).toInt()
-                .coerceIn(-ShotPass.MICRO_CONTRAST_MAX_DELTA, ShotPass.MICRO_CONTRAST_MAX_DELTA)
-            val p = (y * width + x) * 4
-            for (c in 0 until 3) out[p + c] = ((out[p + c].toInt() and 0xFF) + delta).coerceIn(0, 255).toByte()
         }
         return out
     }

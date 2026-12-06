@@ -28,9 +28,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        shutterKeys.handleDown(keyCode, event.repeatCount) || super.onKeyDown(keyCode, event)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = shutterKeys.handleDown(keyCode, event.repeatCount) || super.onKeyDown(keyCode, event)
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        shutterKeys.handleUp(keyCode) || super.onKeyUp(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = shutterKeys.handleUp(keyCode) || super.onKeyUp(keyCode, event)
 }

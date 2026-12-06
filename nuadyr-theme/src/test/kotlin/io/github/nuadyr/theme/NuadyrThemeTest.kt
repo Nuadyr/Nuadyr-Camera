@@ -31,7 +31,7 @@ class NuadyrThemeTest {
     private class Rendered(
         val scheme: ColorScheme,
         val typography: Typography,
-        val extras: NuadyrColors
+        val extras: NuadyrColors,
     )
 
     private fun renderTheme(): Rendered {
@@ -41,7 +41,7 @@ class NuadyrThemeTest {
                 rendered = Rendered(
                     scheme = MaterialTheme.colorScheme,
                     typography = MaterialTheme.typography,
-                    extras = LocalNuadyrColors.current
+                    extras = LocalNuadyrColors.current,
                 )
             }
         }
@@ -74,7 +74,7 @@ class NuadyrThemeTest {
         "error" to error,
         "onError" to onError,
         "errorContainer" to errorContainer,
-        "onErrorContainer" to onErrorContainer
+        "onErrorContainer" to onErrorContainer,
     )
 
     private fun NuadyrColors.tokens() = listOf(
@@ -84,7 +84,7 @@ class NuadyrThemeTest {
         "onBrand" to onBrand,
         "onBrandSoft" to onBrandSoft,
         "inkSoft" to inkSoft,
-        "heading" to heading
+        "heading" to heading,
     )
 
     // ---- colour schemes -------------------------------------------------------------------
@@ -111,9 +111,9 @@ class NuadyrThemeTest {
                 "error" to Color(0xFFC0262D),
                 "onError" to Color.White,
                 "errorContainer" to Color(0xFFFBE4E7),
-                "onErrorContainer" to Color(0xFF7A0F1F)
+                "onErrorContainer" to Color(0xFF7A0F1F),
             ),
-            actual = renderTheme().scheme.tokens()
+            actual = renderTheme().scheme.tokens(),
         )
     }
 
@@ -139,9 +139,9 @@ class NuadyrThemeTest {
                 "error" to Color(0xFFFF3333),
                 "onError" to Color(0xFF111213),
                 "errorContainer" to Color(0xFF330000),
-                "onErrorContainer" to Color(0xFFFF6666)
+                "onErrorContainer" to Color(0xFFFF6666),
             ),
-            actual = renderTheme().scheme.tokens()
+            actual = renderTheme().scheme.tokens(),
         )
     }
 
@@ -156,9 +156,9 @@ class NuadyrThemeTest {
                 "onBrand" to Color(0xFFF5F6F7),
                 "onBrandSoft" to Color(0xFFD1D3D7),
                 "inkSoft" to Color(0xFF43444B),
-                "heading" to Color(0xFF111213)
+                "heading" to Color(0xFF111213),
             ),
-            actual = renderTheme().extras.tokens()
+            actual = renderTheme().extras.tokens(),
         )
     }
 
@@ -173,9 +173,9 @@ class NuadyrThemeTest {
                 "onBrand" to Color(0xFFF5F6F7),
                 "onBrandSoft" to Color(0xFFD1D3D7),
                 "inkSoft" to Color(0xFFBEBBB2),
-                "heading" to Color(0xFFE6E3DA)
+                "heading" to Color(0xFFE6E3DA),
             ),
-            actual = renderTheme().extras.tokens()
+            actual = renderTheme().extras.tokens(),
         )
     }
 
@@ -204,8 +204,7 @@ class NuadyrThemeTest {
         val typography = renderTheme().typography
 
         // The three title styles switch to a semi-bold serif and keep everything else from Material 3.
-        fun serif(style: TextStyle) =
-            style.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
+        fun serif(style: TextStyle) = style.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
         assertEquals(serif(base.titleLarge), typography.titleLarge)
         assertEquals(serif(base.titleMedium), typography.titleMedium)
         assertEquals(serif(base.titleSmall), typography.titleSmall)

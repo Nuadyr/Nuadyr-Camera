@@ -9,8 +9,7 @@ class ShutterKeys {
     fun isShutterKey(keyCode: Int): Boolean = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
 
     /** Returns true when the key was taken, so the system does not change the volume. The shutter fires on release. */
-    fun handleDown(keyCode: Int, @Suppress("UNUSED_PARAMETER") repeatCount: Int): Boolean =
-        onPress != null && isShutterKey(keyCode)
+    fun handleDown(keyCode: Int, @Suppress("UNUSED_PARAMETER") repeatCount: Int): Boolean = onPress != null && isShutterKey(keyCode)
 
     /** The shutter fires when the key lifts, not when it goes down, so the press itself is not in the exposure. */
     fun handleUp(keyCode: Int): Boolean {

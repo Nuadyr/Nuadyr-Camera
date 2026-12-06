@@ -20,7 +20,6 @@ import kotlin.math.abs
  */
 object HighResolution {
 
-
     /** Same slack as [BinnedStream.limit], so a size within the binned array is never mistaken for a full-resolution one. */
 
     /**

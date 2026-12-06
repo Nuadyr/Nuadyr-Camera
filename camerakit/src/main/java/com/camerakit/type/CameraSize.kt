@@ -2,9 +2,7 @@ package com.camerakit.type
 
 data class CameraSize(val width: Int, val height: Int) : Comparable<CameraSize> {
 
-    fun area(): Int {
-        return width * height
-    }
+    fun area(): Int = width * height
 
     fun aspectRatio(): Float {
         if (width == 0 || height == 0) {
@@ -24,5 +22,4 @@ data class CameraSize(val width: Int, val height: Int) : Comparable<CameraSize> 
             return 0
         }
     }
-
 }

@@ -99,12 +99,14 @@ object JpegEncoder {
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        val bitmap = (if (bounds.outWidth.toLong() * bounds.outHeight <= WHOLE_PICTURE_PIXELS) {
-            wholeBitmap(jpeg, turnDegrees, shotPass, isoGain, iso)
-        } else {
-            Log.i(LOG_TAG, "A ${bounds.outWidth} x ${bounds.outHeight} photo is processed in strips of $STRIP_ROWS rows")
-            stripBitmap(jpeg, bounds.outWidth, bounds.outHeight, turnDegrees, shotPass, isoGain)
-        }) ?: return null
+        val bitmap = (
+            if (bounds.outWidth.toLong() * bounds.outHeight <= WHOLE_PICTURE_PIXELS) {
+                wholeBitmap(jpeg, turnDegrees, shotPass, isoGain, iso)
+            } else {
+                Log.i(LOG_TAG, "A ${bounds.outWidth} x ${bounds.outHeight} photo is processed in strips of $STRIP_ROWS rows")
+                stripBitmap(jpeg, bounds.outWidth, bounds.outHeight, turnDegrees, shotPass, isoGain)
+            }
+            ) ?: return null
 
         val output = File.createTempFile("nuadyr_", ".jpg")
         try {
@@ -288,9 +290,12 @@ object JpegEncoder {
             Log.w(LOG_TAG, "The shot pass was skipped: it could not run")
             return
         }
-        Log.i(LOG_TAG, "Shot pass timing: ${SystemClock.elapsedRealtime() - started} ms for $width x $height, " +
+        Log.i(
+            LOG_TAG,
+            "Shot pass timing: ${SystemClock.elapsedRealtime() - started} ms for $width x $height, " +
                 "iso $iso, gain ${isoGain ?: "unknown"}, measured noise level ${ShotPass.lastNoiseSigma ?: "none"}, " +
-                "iso noise level ${ShotPass.lastIsoSigma ?: "none"}, denoised at ${ShotPass.lastUsedSigma ?: "none"}")
+                "iso noise level ${ShotPass.lastIsoSigma ?: "none"}, denoised at ${ShotPass.lastUsedSigma ?: "none"}",
+        )
     }
 
     private fun orientationDegrees(orientation: Int): Int = when (orientation) {
@@ -304,24 +309,22 @@ object JpegEncoder {
      * Copies the source JPEG metadata to [output], preserving all standard EXIF tags we can read and then forcing the
      * image to be upright. Returns false when the metadata could not be written back.
      */
-    private fun copyExif(source: ExifInterface, output: File, width: Int, height: Int): Boolean {
-        return try {
-            val dest = ExifInterface(output.absolutePath)
-            for (tag in exifTags) {
-                if (tag == ExifInterface.TAG_ORIENTATION) continue
-                val value = source.getAttribute(tag) ?: continue
-                dest.setAttribute(tag, value)
-            }
-            dest.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
-            setDimension(dest, ExifInterface.TAG_IMAGE_WIDTH, width)
-            setDimension(dest, ExifInterface.TAG_IMAGE_LENGTH, height)
-            setDimension(dest, ExifInterface.TAG_PIXEL_X_DIMENSION, width)
-            setDimension(dest, ExifInterface.TAG_PIXEL_Y_DIMENSION, height)
-            dest.saveAttributes()
-            true
-        } catch (_: Exception) {
-            false
+    private fun copyExif(source: ExifInterface, output: File, width: Int, height: Int): Boolean = try {
+        val dest = ExifInterface(output.absolutePath)
+        for (tag in exifTags) {
+            if (tag == ExifInterface.TAG_ORIENTATION) continue
+            val value = source.getAttribute(tag) ?: continue
+            dest.setAttribute(tag, value)
         }
+        dest.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+        setDimension(dest, ExifInterface.TAG_IMAGE_WIDTH, width)
+        setDimension(dest, ExifInterface.TAG_IMAGE_LENGTH, height)
+        setDimension(dest, ExifInterface.TAG_PIXEL_X_DIMENSION, width)
+        setDimension(dest, ExifInterface.TAG_PIXEL_Y_DIMENSION, height)
+        dest.saveAttributes()
+        true
+    } catch (_: Exception) {
+        false
     }
 
     private fun setDimension(exif: ExifInterface, tag: String, value: Int) {

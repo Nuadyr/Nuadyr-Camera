@@ -32,9 +32,9 @@ import kotlin.math.roundToInt
  *     has no lens below it and equals its ratio.
  */
 class ZoomStops(
-        val ratios: List<Float>,
-        val physicalIds: List<String?> = ratios.map { null },
-        val downRatios: List<Float> = ratios
+    val ratios: List<Float>,
+    val physicalIds: List<String?> = ratios.map { null },
+    val downRatios: List<Float> = ratios,
 ) {
 
     /** True when there is more than one lens to move between. */
@@ -128,7 +128,7 @@ class ZoomStops(
             for (lens in lenses.filter { it.equivalentFocalLength > 0f }.sortedBy { it.equivalentFocalLength }) {
                 val previous = distinct.lastOrNull()
                 val sameAsPrevious = previous != null &&
-                        lens.equivalentFocalLength / previous.equivalentFocalLength - 1f < SAME_LENS_TOLERANCE
+                    lens.equivalentFocalLength / previous.equivalentFocalLength - 1f < SAME_LENS_TOLERANCE
                 if (!sameAsPrevious) distinct += lens
             }
             if (distinct.size < 2) return SINGLE

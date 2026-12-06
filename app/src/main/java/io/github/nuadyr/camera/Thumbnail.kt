@@ -17,19 +17,17 @@ object Thumbnail {
      * JPEG at a reduced size, so it never holds the full frame as a bitmap, and it applies the EXIF orientation.
      * Blocking, but quick: call from a background dispatcher.
      */
-    fun decode(jpeg: ByteArray): Bitmap? {
-        return try {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(jpeg))) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val longest = maxOf(info.size.width, info.size.height)
-                if (longest > TARGET_EDGE_PX) decoder.setTargetSampleSize(longest / TARGET_EDGE_PX)
-            }
-        } catch (e: Exception) {
-            Log.w(LOG_TAG, "The thumbnail could not be made", e)
-            null
-        } catch (e: OutOfMemoryError) {
-            Log.w(LOG_TAG, "Out of memory while making the thumbnail", e)
-            null
+    fun decode(jpeg: ByteArray): Bitmap? = try {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(jpeg))) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val longest = maxOf(info.size.width, info.size.height)
+            if (longest > TARGET_EDGE_PX) decoder.setTargetSampleSize(longest / TARGET_EDGE_PX)
         }
+    } catch (e: Exception) {
+        Log.w(LOG_TAG, "The thumbnail could not be made", e)
+        null
+    } catch (e: OutOfMemoryError) {
+        Log.w(LOG_TAG, "Out of memory while making the thumbnail", e)
+        null
     }
 }

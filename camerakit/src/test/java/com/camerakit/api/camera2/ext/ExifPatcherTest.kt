@@ -1,12 +1,12 @@
 package com.camerakit.api.camera2.ext
 
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class ExifPatcherTest {
 
@@ -41,8 +41,7 @@ class ExifPatcherTest {
     }
 
     /** The tiff block of [jpeg], for reading values back. */
-    private fun tiff(jpeg: ByteArray, order: ByteOrder): ByteBuffer =
-            ByteBuffer.wrap(jpeg, 12, jpeg.size - 12).slice().order(order)
+    private fun tiff(jpeg: ByteArray, order: ByteOrder): ByteBuffer = ByteBuffer.wrap(jpeg, 12, jpeg.size - 12).slice().order(order)
 
     private fun valueOf(jpeg: ByteArray, order: ByteOrder, tag: Int): Int {
         val t = tiff(jpeg, order)

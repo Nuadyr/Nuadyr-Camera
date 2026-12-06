@@ -14,7 +14,8 @@ import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
 
 class Camera1(eventsDelegate: CameraEvents) :
-        CameraApi, CameraEvents by eventsDelegate {
+    CameraApi,
+    CameraEvents by eventsDelegate {
 
     override val cameraHandler: CameraHandler = CameraHandler.get()
 
@@ -102,7 +103,7 @@ class Camera1(eventsDelegate: CameraEvents) :
         val camera = camera
         if (camera != null) {
             val parameters = camera.parameters
-            parameters.flashMode = when(flash) {
+            parameters.flashMode = when (flash) {
                 CameraFlash.OFF -> Camera.Parameters.FLASH_MODE_OFF
                 CameraFlash.ON -> Camera.Parameters.FLASH_MODE_ON
                 CameraFlash.AUTO -> Camera.Parameters.FLASH_MODE_AUTO
@@ -171,9 +172,11 @@ class Camera1(eventsDelegate: CameraEvents) :
         }
     }
 
-    private class Attributes(cameraInfo: Camera.CameraInfo,
-                             cameraParameters: Camera.Parameters,
-                             cameraFacing: CameraFacing) : CameraAttributes {
+    private class Attributes(
+        cameraInfo: Camera.CameraInfo,
+        cameraParameters: Camera.Parameters,
+        cameraFacing: CameraFacing,
+    ) : CameraAttributes {
 
         override val facing: CameraFacing = cameraFacing
 
@@ -186,11 +189,10 @@ class Camera1(eventsDelegate: CameraEvents) :
         override val flashes: Array<CameraFlash> = cameraParameters.getFlashes()
 
         override val exposureCompensationRange: IntRange =
-                cameraParameters.minExposureCompensation..cameraParameters.maxExposureCompensation
+            cameraParameters.minExposureCompensation..cameraParameters.maxExposureCompensation
 
         override val exposureCompensationStep: Float = cameraParameters.exposureCompensationStep
 
         override val zoomStops: FloatArray = floatArrayOf(1f)
     }
-
 }

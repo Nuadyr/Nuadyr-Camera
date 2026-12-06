@@ -33,7 +33,7 @@ fun parseVersion(raw: String): String? = raw.trim().removePrefix("v").takeIf { s
 fun requireVersion(raw: String, source: String): String = parseVersion(raw)
     ?: throw GradleException(
         "Invalid version '$raw' (from $source). " +
-            "Use MAJOR.MINOR.PATCH with an optional -prerelease, optionally prefixed with 'v', for example v1.2.3."
+            "Use MAJOR.MINOR.PATCH with an optional -prerelease, optionally prefixed with 'v', for example v1.2.3.",
     )
 
 fun gitOutput(vararg args: String): String? = try {
@@ -170,7 +170,7 @@ plugins.withId("maven-publish") {
             if (repository.name == "GitHubPackages" && !hasPackagesCredentials) {
                 throw GradleException(
                     "Publishing to GitHub Packages needs the GITHUB_ACTOR and GITHUB_TOKEN environment variables " +
-                        "(a token with write:packages). In GitHub Actions both are provided by the workflow."
+                        "(a token with write:packages). In GitHub Actions both are provided by the workflow.",
                 )
             }
         }

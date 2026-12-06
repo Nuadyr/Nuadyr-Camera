@@ -8,8 +8,13 @@ import org.junit.Test
 class SizeFallbackTest {
 
     private val previews = listOf(
-            CameraSize(3264, 2448), CameraSize(2592, 1944), CameraSize(1920, 1080),
-            CameraSize(1600, 1200), CameraSize(1440, 1080), CameraSize(1280, 720))
+        CameraSize(3264, 2448),
+        CameraSize(2592, 1944),
+        CameraSize(1920, 1080),
+        CameraSize(1600, 1200),
+        CameraSize(1440, 1080),
+        CameraSize(1280, 720),
+    )
 
     @Test
     fun previewTakesTheLargestSizeUnder1080pOfTheSameRatio() {

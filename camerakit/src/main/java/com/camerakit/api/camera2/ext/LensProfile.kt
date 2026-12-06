@@ -19,16 +19,16 @@ import com.camerakit.type.LensInfo
  * @param baseIso the lowest ISO of this lens's own sensitivity range, 0 when it reports none
  */
 class LensProfile(
-        val physicalId: String,
-        val focalLengthMm: Float,
-        val equivalentFocalLength: Float,
-        val sensorWidthMm: Float,
-        val sensorHeightMm: Float,
-        val hasOpticalStabilisation: Boolean,
-        val hasFlash: Boolean,
-        val minFocusDiopters: Float,
-        val binned: BinnedStream,
-        val baseIso: Int = 0
+    val physicalId: String,
+    val focalLengthMm: Float,
+    val equivalentFocalLength: Float,
+    val sensorWidthMm: Float,
+    val sensorHeightMm: Float,
+    val hasOpticalStabilisation: Boolean,
+    val hasFlash: Boolean,
+    val minFocusDiopters: Float,
+    val binned: BinnedStream,
+    val baseIso: Int = 0,
 ) {
 
     /** The closest focus distance in metres, null for a fixed-focus lens. */
@@ -51,13 +51,13 @@ object LensInfoBuilder {
      * @param photoSize the JPEG size taken on a lens (by its profile), null when the size is not decided yet
      */
     fun build(
-            stops: ZoomStops,
-            profiles: Map<String, LensProfile>,
-            ownProfile: LensProfile?,
-            logicalFlash: Boolean,
-            logicalStabilisation: Boolean,
-            stabilisationFromLens: Boolean,
-            photoSize: (LensProfile?) -> CameraSize?
+        stops: ZoomStops,
+        profiles: Map<String, LensProfile>,
+        ownProfile: LensProfile?,
+        logicalFlash: Boolean,
+        logicalStabilisation: Boolean,
+        stabilisationFromLens: Boolean,
+        photoSize: (LensProfile?) -> CameraSize?,
     ): List<LensInfo> {
         val lenses: List<LensProfile?> = stops.ratios.indices.map { index ->
             val id = stops.physicalIds.getOrNull(index)
@@ -68,27 +68,27 @@ object LensInfoBuilder {
         return stops.ratios.indices.map { index ->
             val lens = lenses[index]
             LensInfo(
-                    zoomRatio = stops.ratios[index],
-                    physicalId = stops.physicalIds.getOrNull(index),
-                    focalLengthMm = lens?.focalLengthMm ?: 0f,
-                    sensorWidthMm = lens?.sensorWidthMm ?: 0f,
-                    sensorHeightMm = lens?.sensorHeightMm ?: 0f,
-                    opticalStabilisation = stabilisationAt(lens, logicalStabilisation, stabilisationFromLens),
-                    flash = flashByLens[index],
-                    closestFocusMetres = lens?.closestFocusMetres,
-                    photoSize = photoSize(lens),
-                    switchDownRatio = if (index == 0) null else stops.downRatios.getOrNull(index),
-                    lowestIso = lens?.baseIso ?: 0)
+                zoomRatio = stops.ratios[index],
+                physicalId = stops.physicalIds.getOrNull(index),
+                focalLengthMm = lens?.focalLengthMm ?: 0f,
+                sensorWidthMm = lens?.sensorWidthMm ?: 0f,
+                sensorHeightMm = lens?.sensorHeightMm ?: 0f,
+                opticalStabilisation = stabilisationAt(lens, logicalStabilisation, stabilisationFromLens),
+                flash = flashByLens[index],
+                closestFocusMetres = lens?.closestFocusMetres,
+                photoSize = photoSize(lens),
+                switchDownRatio = if (index == 0) null else stops.downRatios.getOrNull(index),
+                lowestIso = lens?.baseIso ?: 0,
+            )
         }
     }
 
     /** Optical stabilisation at a lens: its own flag, or the camera's when the lens could not be read. */
-    fun stabilisationAt(lens: LensProfile?, logicalStabilisation: Boolean, stabilisationFromLens: Boolean): Boolean =
-            when {
-                lens == null -> logicalStabilisation
-                stabilisationFromLens -> lens.hasOpticalStabilisation || logicalStabilisation
-                else -> logicalStabilisation
-            }
+    fun stabilisationAt(lens: LensProfile?, logicalStabilisation: Boolean, stabilisationFromLens: Boolean): Boolean = when {
+        lens == null -> logicalStabilisation
+        stabilisationFromLens -> lens.hasOpticalStabilisation || logicalStabilisation
+        else -> logicalStabilisation
+    }
 
     /**
      * Whether the flash can be used at each stop. The camera that is open says whether there is a flash at all. When

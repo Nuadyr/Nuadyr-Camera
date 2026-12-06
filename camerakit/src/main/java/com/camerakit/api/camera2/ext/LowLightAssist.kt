@@ -26,10 +26,10 @@ object LowLightAssist {
     const val BURST_TIMEOUT_MILLIS = 8_000L
 
     /** True when this shot uses the assist. Any other case takes the unchanged single-shot path. */
-    fun shouldAssist(enabled: Boolean = ENABLED,
-                     veryLowLight: Boolean,
-                     flashOn: Boolean,
-                     rearCamera: Boolean): Boolean {
-        return enabled && veryLowLight && !flashOn && rearCamera
-    }
+    fun shouldAssist(
+        enabled: Boolean = ENABLED,
+        veryLowLight: Boolean,
+        flashOn: Boolean,
+        rearCamera: Boolean,
+    ): Boolean = enabled && veryLowLight && !flashOn && rearCamera
 }

@@ -17,9 +17,9 @@ import kotlin.math.roundToInt
  * It needs the camera to report the active physical lens. Without that it gives up and nothing is stored.
  */
 class LensHysteresisProbe(
-        val startRatio: Float,
-        private val expectedPhysicalId: String,
-        private val floor: Float
+    val startRatio: Float,
+    private val expectedPhysicalId: String,
+    private val floor: Float,
 ) {
 
     sealed class Step {
@@ -112,7 +112,6 @@ class LensHysteresisProbe(
         private const val MATCH_TOLERANCE = 0.02f
         private const val EPSILON = 0.001f
 
-        private fun roundToStep(value: Float): Float =
-                (value / ZoomStops.RATIO_STEP).roundToInt() * ZoomStops.RATIO_STEP
+        private fun roundToStep(value: Float): Float = (value / ZoomStops.RATIO_STEP).roundToInt() * ZoomStops.RATIO_STEP
     }
 }

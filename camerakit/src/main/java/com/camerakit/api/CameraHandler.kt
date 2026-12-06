@@ -21,5 +21,4 @@ class CameraHandler private constructor(thread: HandlerThread) : Handler(thread.
             Log.e("CameraHandler", "Uncaught exception on ${thread.name}", exception)
         }
     }
-
 }

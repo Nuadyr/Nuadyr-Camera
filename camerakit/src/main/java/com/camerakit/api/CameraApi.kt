@@ -1,7 +1,8 @@
 package com.camerakit.api
 
-interface CameraApi : CameraActions, CameraEvents {
+interface CameraApi :
+    CameraActions,
+    CameraEvents {
 
     val cameraHandler: CameraHandler
-
 }

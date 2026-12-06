@@ -10,11 +10,13 @@ import kotlin.math.roundToInt
  *
  * The ISO limits are multiplied by [isoScale] (see [IsoScale]), set once the camera is known.
  */
-class LowLightDetector(private val enterIso: Int = 400,
-                       private val exitIso: Int = 200,
-                       private val enterExposureNs: Long = 40_000_000L, // 1/25 s
-                       private val exitExposureNs: Long = 20_000_000L,  // 1/50 s
-                       private val framesToSwitch: Int = 6) {
+class LowLightDetector(
+    private val enterIso: Int = 400,
+    private val exitIso: Int = 200,
+    private val enterExposureNs: Long = 40_000_000L, // 1/25 s
+    private val exitExposureNs: Long = 20_000_000L, // 1/50 s
+    private val framesToSwitch: Int = 6,
+) {
 
     @Volatile
     var isLowLight: Boolean = false
@@ -37,11 +39,11 @@ class LowLightDetector(private val enterIso: Int = 400,
         val scaledEnterIso = (enterIso * isoScale).roundToInt()
         val scaledExitIso = (exitIso * isoScale).roundToInt()
         val dark = boostActive ||
-                (iso != null && iso >= scaledEnterIso) ||
-                (exposureNs != null && exposureNs >= enterExposureNs)
+            (iso != null && iso >= scaledEnterIso) ||
+            (exposureNs != null && exposureNs >= enterExposureNs)
         val bright = !boostActive &&
-                (iso == null || iso <= scaledExitIso) &&
-                (exposureNs == null || exposureNs <= exitExposureNs)
+            (iso == null || iso <= scaledExitIso) &&
+            (exposureNs == null || exposureNs <= exitExposureNs)
 
         val wantsSwitch = if (isLowLight) bright else dark
         if (wantsSwitch) {

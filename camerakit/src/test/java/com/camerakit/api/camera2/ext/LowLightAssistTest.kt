@@ -10,12 +10,12 @@ import org.junit.Test
  */
 class LowLightAssistTest {
 
-    private fun assist(veryLowLight: Boolean = true,
-                       flashOn: Boolean = false,
-                       rearCamera: Boolean = true,
-                       enabled: Boolean = true): Boolean {
-        return LowLightAssist.shouldAssist(enabled, veryLowLight, flashOn, rearCamera)
-    }
+    private fun assist(
+        veryLowLight: Boolean = true,
+        flashOn: Boolean = false,
+        rearCamera: Boolean = true,
+        enabled: Boolean = true,
+    ): Boolean = LowLightAssist.shouldAssist(enabled, veryLowLight, flashOn, rearCamera)
 
     @Test
     fun appliesToADarkRearShotWithoutFlash() {
@@ -45,7 +45,10 @@ class LowLightAssistTest {
     @Test
     fun theDefaultMasterSwitchFollowsTheConstant() {
         val byDefault = LowLightAssist.shouldAssist(
-                veryLowLight = true, flashOn = false, rearCamera = true)
+            veryLowLight = true,
+            flashOn = false,
+            rearCamera = true,
+        )
         assertTrue(byDefault == LowLightAssist.ENABLED)
     }
 

@@ -32,13 +32,15 @@ object ExposureCap {
      * The manual exposure that replaces the metered one, or null when auto exposure should keep control: nothing was
      * metered yet, the metered shutter is already at or under [capNs], or the brightness cannot be kept inside the sensor's ISO and shutter ranges.
      */
-    fun plan(meteredExposureNs: Long,
-             meteredIso: Int,
-             capNs: Long,
-             isoMin: Int,
-             isoMax: Int,
-             exposureMinNs: Long,
-             exposureMaxNs: Long): Plan? {
+    fun plan(
+        meteredExposureNs: Long,
+        meteredIso: Int,
+        capNs: Long,
+        isoMin: Int,
+        isoMax: Int,
+        exposureMinNs: Long,
+        exposureMaxNs: Long,
+    ): Plan? {
         if (meteredExposureNs <= 0L || meteredIso <= 0 || capNs <= 0L) return null
         if (isoMax < isoMin || exposureMaxNs < exposureMinNs) return null
         if (meteredExposureNs <= capNs) return null

@@ -2,14 +2,10 @@ package com.camerakit
 
 import android.content.Context
 import android.os.Build
-import android.util.Log
 import android.util.AttributeSet
+import android.util.Log
 import android.view.WindowManager
 import android.widget.FrameLayout
-import com.camerakit.preview.CameraSurfaceTexture
-import com.camerakit.preview.CameraSurfaceTextureListener
-import com.camerakit.preview.CameraSurfaceView
-import com.camerakit.util.CameraSizeCalculator
 import com.camerakit.api.CameraApi
 import com.camerakit.api.CameraAttributes
 import com.camerakit.api.CameraEvents
@@ -17,17 +13,23 @@ import com.camerakit.api.CameraNotReadyException
 import com.camerakit.api.ManagedCameraApi
 import com.camerakit.api.camera1.Camera1
 import com.camerakit.api.camera2.Camera2
+import com.camerakit.preview.CameraSurfaceTexture
+import com.camerakit.preview.CameraSurfaceTextureListener
+import com.camerakit.preview.CameraSurfaceView
 import com.camerakit.type.CameraFacing
 import com.camerakit.type.CameraFlash
 import com.camerakit.type.CameraSize
 import com.camerakit.type.LensInfo
+import com.camerakit.util.CameraSizeCalculator
 import jpegkit.Jpeg
 import kotlinx.coroutines.*
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class CameraPreview : FrameLayout, CameraEvents {
+class CameraPreview :
+    FrameLayout,
+    CameraEvents {
 
     companion object {
         private const val FORCE_DEPRECATED_API = false
@@ -105,6 +107,7 @@ class CameraPreview : FrameLayout, CameraEvents {
     private val cameraSurfaceView: CameraSurfaceView = CameraSurfaceView(context)
 
     private val cameraDispatcher: CoroutineDispatcher = newSingleThreadContext("CAMERA")
+
     @Volatile
     private var cameraOpenContinuation: Continuation<Unit>? = null
 
@@ -113,16 +116,17 @@ class CameraPreview : FrameLayout, CameraEvents {
 
     @SuppressWarnings("NewApi")
     private val cameraApi: CameraApi = ManagedCameraApi(
-            when (Build.VERSION.SDK_INT < 21 || FORCE_DEPRECATED_API) {
-                true -> Camera1(this)
-                false -> Camera2(this, context)
-            })
+        when (Build.VERSION.SDK_INT < 21 || FORCE_DEPRECATED_API) {
+            true -> Camera1(this)
+            false -> Camera2(this, context)
+        },
+    )
 
     constructor(context: Context) :
-            super(context)
+        super(context)
 
     constructor(context: Context, attributeSet: AttributeSet) :
-            super(context, attributeSet)
+        super(context, attributeSet)
 
     init {
         val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -185,9 +189,7 @@ class CameraPreview : FrameLayout, CameraEvents {
     }
 
     /** True when the preview already delivers frames to [texture], so there is nothing to start. */
-    private fun isPreviewRunningOn(texture: CameraSurfaceTexture?): Boolean {
-        return texture != null && texture === previewingTexture && cameraState == CameraState.PREVIEW_STARTED
-    }
+    private fun isPreviewRunningOn(texture: CameraSurfaceTexture?): Boolean = texture != null && texture === previewingTexture && cameraState == CameraState.PREVIEW_STARTED
 
     private fun reportError(message: String, cause: Throwable) {
         Log.e(TAG, message, cause)
@@ -230,9 +232,7 @@ class CameraPreview : FrameLayout, CameraEvents {
         return false
     }
 
-    fun getSupportedFlashTypes(): Array<CameraFlash>? {
-        return attributes?.flashes
-    }
+    fun getSupportedFlashTypes(): Array<CameraFlash>? = attributes?.flashes
 
     fun setExposureCompensation(index: Int) {
         cameraApi.setExposureCompensation(index)
@@ -353,12 +353,12 @@ class CameraPreview : FrameLayout, CameraEvents {
         STARTED,
         RESUMED,
         PAUSED,
-        STOPPED;
+        STOPPED,
     }
 
     enum class SurfaceState {
         SURFACE_AVAILABLE,
-        SURFACE_WAITING;
+        SURFACE_WAITING,
     }
 
     enum class CameraState {
@@ -369,7 +369,7 @@ class CameraPreview : FrameLayout, CameraEvents {
         PREVIEW_STOPPING,
         PREVIEW_STOPPED,
         CAMERA_CLOSING,
-        CAMERA_CLOSED;
+        CAMERA_CLOSED,
     }
 
     // Camera control:
@@ -414,10 +414,12 @@ class CameraPreview : FrameLayout, CameraEvents {
             }
 
             previewSize = CameraSizeCalculator(attributes.previewSizes)
-                    .findClosestSizeContainingTarget(when (previewOrientation % 180 == 0) {
+                .findClosestSizeContainingTarget(
+                    when (previewOrientation % 180 == 0) {
                         true -> CameraSize(width, height)
                         false -> CameraSize(height, width)
-                    })
+                    },
+                )
 
             surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
             surfaceTexture.size = when (previewOrientation % 180) {
@@ -426,7 +428,7 @@ class CameraPreview : FrameLayout, CameraEvents {
             }
 
             photoSize = CameraSizeCalculator(attributes.photoSizes)
-                    .findClosestSizeMatchingArea((imageMegaPixels * 1000000).toInt())
+                .findClosestSizeMatchingArea((imageMegaPixels * 1000000).toInt())
 
             cameraApi.setPreviewOrientation(previewOrientation)
             cameraApi.setPreviewSize(previewSize)
@@ -485,5 +487,4 @@ class CameraPreview : FrameLayout, CameraEvents {
         /** The camera failed to open, or its preview failed to start; [message] says which. */
         fun onError(message: String)
     }
-
 }

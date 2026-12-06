@@ -44,7 +44,7 @@ class NuadyrThemePlugin : Plugin<Project> {
                     "implementation",
                     project.provider {
                         if (extension.addDependency.get()) extension.themeDependency.get() else null
-                    }
+                    },
                 )
             }
         }
@@ -52,7 +52,7 @@ class NuadyrThemePlugin : Plugin<Project> {
         project.afterEvaluate {
             if (ANDROID_PLUGIN_IDS.none { pluginManager.hasPlugin(it) }) {
                 throw GradleException(
-                    "nuadyr.theme needs com.android.application or com.android.library applied in ${project.path}."
+                    "nuadyr.theme needs com.android.application or com.android.library applied in ${project.path}.",
                 )
             }
             // Calling NuadyrTheme { } needs the Compose compiler plugin, in the version matching the project's
@@ -61,7 +61,7 @@ class NuadyrThemePlugin : Plugin<Project> {
             if (!pluginManager.hasPlugin(COMPOSE_PLUGIN_ID)) {
                 project.logger.warn(
                     "nuadyr.theme: $COMPOSE_PLUGIN_ID is not applied in ${project.path}. " +
-                        "Add id(\"$COMPOSE_PLUGIN_ID\") to the plugins block if this module calls NuadyrTheme { }."
+                        "Add id(\"$COMPOSE_PLUGIN_ID\") to the plugins block if this module calls NuadyrTheme { }.",
                 )
             }
         }
@@ -74,7 +74,7 @@ class NuadyrThemePlugin : Plugin<Project> {
         if (major < MIN_GRADLE_MAJOR || (major == MIN_GRADLE_MAJOR && minor < MIN_GRADLE_MINOR)) {
             throw GradleException(
                 "nuadyr.theme requires Gradle $MIN_GRADLE_MAJOR.$MIN_GRADLE_MINOR or newer " +
-                    "(this build uses ${project.gradle.gradleVersion})."
+                    "(this build uses ${project.gradle.gradleVersion}).",
             )
         }
     }

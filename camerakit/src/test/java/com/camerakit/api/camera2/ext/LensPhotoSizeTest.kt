@@ -8,8 +8,13 @@ class LensPhotoSizeTest {
 
     // What the logical camera offers after the main lens's binned limit (4080x3072).
     private val offered = listOf(
-            CameraSize(4080, 3072), CameraSize(4000, 3000), CameraSize(3264, 2448),
-            CameraSize(4000, 2250), CameraSize(2592, 1944), CameraSize(1920, 1080))
+        CameraSize(4080, 3072),
+        CameraSize(4000, 3000),
+        CameraSize(3264, 2448),
+        CameraSize(4000, 2250),
+        CameraSize(2592, 1944),
+        CameraSize(1920, 1080),
+    )
     private val target = CameraSize(4000, 3000)
 
     private val main = BinnedStream(CameraSize(4080, 3072), CameraSize(8160, 6144))

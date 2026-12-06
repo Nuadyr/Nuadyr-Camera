@@ -34,7 +34,7 @@ class NuadyrThemePluginTest {
                 id 'org.jetbrains.kotlin.plugin.compose'
                 id 'nuadyr.theme'
             }
-            """
+            """,
         )
 
         val output = run("report").output
@@ -43,7 +43,7 @@ class NuadyrThemePluginTest {
         assertEquals("true", value(output, "ADD_DEPENDENCY"))
         assertTrue(
             "default coordinates should be io.github.nuadyr:nuadyr-theme:<version>, was ${value(output, "COORDINATES")}",
-            DEFAULT_COORDINATES.matches(value(output, "COORDINATES"))
+            DEFAULT_COORDINATES.matches(value(output, "COORDINATES")),
         )
     }
 
@@ -56,7 +56,7 @@ class NuadyrThemePluginTest {
                 id 'org.jetbrains.kotlin.plugin.compose'
                 id 'nuadyr.theme'
             }
-            """
+            """,
         )
 
         val dependencies = dependencies(run("report").output)
@@ -74,7 +74,7 @@ class NuadyrThemePluginTest {
                 id 'org.jetbrains.kotlin.plugin.compose'
                 id 'nuadyr.theme'
             }
-            """
+            """,
         )
 
         val dependencies = dependencies(run("report").output)
@@ -92,7 +92,7 @@ class NuadyrThemePluginTest {
                 id 'org.jetbrains.kotlin.plugin.compose'
                 id 'com.android.library'
             }
-            """
+            """,
         )
 
         val dependencies = dependencies(run("report").output)
@@ -115,7 +115,7 @@ class NuadyrThemePluginTest {
             nuadyr {
                 themeDependency.set('io.github.nuadyr:nuadyr-theme:9.9.9')
             }
-            """
+            """,
         )
 
         val output = run("report").output
@@ -135,7 +135,7 @@ class NuadyrThemePluginTest {
                 id 'nuadyr.theme'
             }
             nuadyr.themeDependency.set('com.example:custom-theme:1.2.3')
-            """
+            """,
         )
 
         assertEquals(listOf("com.example:custom-theme:1.2.3"), dependencies(run("report").output))
@@ -153,7 +153,7 @@ class NuadyrThemePluginTest {
             nuadyr {
                 addDependency.set(false)
             }
-            """
+            """,
         )
 
         val output = run("report").output
@@ -171,7 +171,7 @@ class NuadyrThemePluginTest {
             plugins {
                 id 'nuadyr.theme'
             }
-            """
+            """,
         )
 
         val result = runAndFail("help")
@@ -200,7 +200,7 @@ class NuadyrThemePluginTest {
                 id 'com.android.library'
                 id 'nuadyr.theme'
             }
-            """
+            """,
         )
 
         val result = run("report")
@@ -218,7 +218,7 @@ class NuadyrThemePluginTest {
                 id 'org.jetbrains.kotlin.plugin.compose'
                 id 'nuadyr.theme'
             }
-            """
+            """,
         )
 
         val result = run("report")
@@ -248,7 +248,7 @@ class NuadyrThemePluginTest {
                     }
                 }
             }
-            """.trimIndent() + "\n"
+            """.trimIndent() + "\n",
         )
     }
 
@@ -271,12 +271,10 @@ class NuadyrThemePluginTest {
 
     private fun runAndFail(task: String): BuildResult = runner(task).buildAndFail()
 
-    private fun value(output: String, key: String): String =
-        output.lineSequence().firstOrNull { it.startsWith("$key=") }?.removePrefix("$key=")
-            ?: error("no $key= line in the build output:\n$output")
+    private fun value(output: String, key: String): String = output.lineSequence().firstOrNull { it.startsWith("$key=") }?.removePrefix("$key=")
+        ?: error("no $key= line in the build output:\n$output")
 
-    private fun dependencies(output: String): List<String> =
-        output.lineSequence().filter { it.startsWith("DEPENDENCY=") }.map { it.removePrefix("DEPENDENCY=") }.toList()
+    private fun dependencies(output: String): List<String> = output.lineSequence().filter { it.startsWith("DEPENDENCY=") }.map { it.removePrefix("DEPENDENCY=") }.toList()
 
     private companion object {
         val DEFAULT_COORDINATES = Regex("""io\.github\.nuadyr:nuadyr-theme:\S+""")

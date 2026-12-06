@@ -54,8 +54,7 @@ object FaceFocus {
      * True when a face that is already followed ([before]) only moved to [now] and [sinceLastMillis] is shorter than
      * [REGION_MIN_INTERVAL_MILLIS]. A face found or lost (either side null) is never held back.
      */
-    fun moveTooSoon(before: FaceBox?, now: FaceBox?, sinceLastMillis: Long): Boolean =
-            before != null && now != null && sinceLastMillis < REGION_MIN_INTERVAL_MILLIS
+    fun moveTooSoon(before: FaceBox?, now: FaceBox?, sinceLastMillis: Long): Boolean = before != null && now != null && sinceLastMillis < REGION_MIN_INTERVAL_MILLIS
 
     /** [face] cut to [bounds], or null when nothing of it is left inside. */
     fun clamp(face: FaceBox, bounds: FaceBox): FaceBox? {
@@ -122,8 +121,9 @@ object FaceFocus {
     fun differs(before: FaceBox?, now: FaceBox?, fraction: Float, reference: Float = 1f): Boolean {
         if (before == null || now == null) return (before == null) != (now == null)
         val move = max(
-                max(abs(before.left - now.left), abs(before.top - now.top)),
-                max(abs(before.right - now.right), abs(before.bottom - now.bottom)))
+            max(abs(before.left - now.left), abs(before.top - now.top)),
+            max(abs(before.right - now.right), abs(before.bottom - now.bottom)),
+        )
         return move > fraction * reference
     }
 }

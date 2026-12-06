@@ -23,19 +23,22 @@ fun CameraManager.getCameraId(facing: CameraFacing): String? {
 
 @RequiresApi(21)
 fun CameraManager.whenDeviceAvailable(targetCameraId: String, handler: Handler, callback: () -> Unit) {
-    registerAvailabilityCallback(object : CameraManager.AvailabilityCallback() {
-        override fun onCameraAvailable(cameraId: String) {
-            if (cameraId == targetCameraId) {
-                unregisterAvailabilityCallback(this)
-                callback()
+    registerAvailabilityCallback(
+        object : CameraManager.AvailabilityCallback() {
+            override fun onCameraAvailable(cameraId: String) {
+                if (cameraId == targetCameraId) {
+                    unregisterAvailabilityCallback(this)
+                    callback()
+                }
             }
-        }
 
-        override fun onCameraUnavailable(cameraId: String) {
-            if (cameraId == targetCameraId) {
+            override fun onCameraUnavailable(cameraId: String) {
+                if (cameraId == targetCameraId) {
+                }
             }
-        }
-    }, handler)
+        },
+        handler,
+    )
 }
 
 /**

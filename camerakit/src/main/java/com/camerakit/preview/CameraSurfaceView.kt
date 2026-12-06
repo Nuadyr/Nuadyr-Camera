@@ -4,21 +4,23 @@ import android.content.Context
 import android.opengl.GLES20.glGenTextures
 import android.opengl.GLSurfaceView
 import android.os.Build
-import androidx.annotation.Keep
 import android.util.AttributeSet
+import androidx.annotation.Keep
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
-class CameraSurfaceView : GLSurfaceView, GLSurfaceView.Renderer {
+class CameraSurfaceView :
+    GLSurfaceView,
+    GLSurfaceView.Renderer {
 
     var cameraSurfaceTextureListener: CameraSurfaceTextureListener? = null
     private var cameraSurfaceTexture: CameraSurfaceTexture? = null
 
-    constructor(context: Context)
-            : super(context)
+    constructor(context: Context) :
+        super(context)
 
-    constructor(context: Context, attributeSet: AttributeSet)
-            : super(context, attributeSet)
+    constructor(context: Context, attributeSet: AttributeSet) :
+        super(context, attributeSet)
 
     init {
         setEGLContextClientVersion(2)
@@ -59,9 +61,11 @@ class CameraSurfaceView : GLSurfaceView, GLSurfaceView.Renderer {
             nativeOnDrawFrame()
 
             cameraSurfaceTexture.updateTexImage()
-            nativeDrawTexture(cameraSurfaceTexture.outputTexture,
-                    cameraSurfaceTexture.size.width,
-                    cameraSurfaceTexture.size.height)
+            nativeDrawTexture(
+                cameraSurfaceTexture.outputTexture,
+                cameraSurfaceTexture.size.width,
+                cameraSurfaceTexture.size.height,
+            )
         }
     }
 
@@ -112,7 +116,5 @@ class CameraSurfaceView : GLSurfaceView, GLSurfaceView.Renderer {
             }
             System.loadLibrary("camerakit")
         }
-
     }
-
 }
