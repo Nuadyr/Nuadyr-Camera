@@ -1,3 +1,19 @@
+# Nuadyr Camera – release workflow (ktlint auto-fix, automatic versions)
+
+## CI / release
+- **`release.yml`** (new, `.github/workflows`): one manual workflow for a release. It checks the four signing secrets, runs ktlint with auto-fix over the Kotlin sources and commits the fixes to `main`, fails the release if ktlint finds anything it cannot fix, works out the next version, tags the commit and calls `build.yml`. If the build fails before a release exists, the tag is removed again.
+- **Versions**: the previous version is the highest `vMAJOR.MINOR.PATCH` tag, the new one adds 0.1 (v1.0.0, v1.1.0 ... v1.9.0, v1.10.0, then v2.0.0; `MAX_MINOR` in `release.yml`, 0 turns the rollover off). A `major` bump input jumps to the next `X.0.0`. Both versions are logged and written to the job summary. The patch part stays 0: the build and the shared publishing script only take `MAJOR.MINOR.PATCH`.
+- **`build.yml`**: can now be called by `release.yml` (`workflow_call`, input `tag`) as well as run on a pushed tag or by hand. It passes the tag to Gradle as `RELEASE_TAG` (before, nothing set it, so a tag build came out as version 1.0.0, code 1), fails before building when a release has no signing secrets, and attaches the APK to the release of that tag (title "Nuadyr Camera X.Y.Z").
+- **`.editorconfig`** (new): ktlint rules, `intellij_idea` style, Composable functions exempt from function naming, wildcard imports and empty files allowed. With it, one auto-fix pass leaves ktlint with nothing to report, and a second pass changes nothing.
+- The first release run reformats most Kotlin files in one commit. The stale nested `Nuadyr-Camera-master/` folder is skipped by ktlint.
+
+## Verification
+- Both workflows pass actionlint. The version step was run against simulated tag histories (none, 1.0.0, 1.9.0 to 1.10.0, 1.10.0 to 2.0.0, major bump, rollover off, already-released HEAD).
+- ktlint 1.5.0 was run over a copy of the repository with the `.editorconfig`: no violations after auto-fix, no change on a second pass.
+- Not built or run here: no Android SDK or Gradle in this environment, and the workflows need GitHub Actions to run.
+
+---
+
 # Nuadyr Camera – ISO on the 1x lens
 
 ## Camera2 (camerakit)

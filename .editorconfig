@@ -1,0 +1,9 @@
+root = true
+
+# Read by ktlint (the Release workflow runs it with auto-fix before every release) and by Android Studio.
+[*.{kt,kts}]
+ktlint_code_style = intellij_idea
+# Compose functions are PascalCase.
+ktlint_function_naming_ignore_when_annotated_with = Composable
+ktlint_standard_no-wildcard-imports = disabled
+ktlint_standard_no-empty-file = disabled
