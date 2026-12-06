@@ -24,7 +24,7 @@
 
 ## What makes it different
 
-- **A real point-and-shoot.** Frame, tap, done. Denoise, stabilisation and low-light help are automatic, with no modes or menus to manage.
+- **A real point-and-shoot.** Frame, tap, done. Denoise, stabilisation and low-light help are automatic, with no menus to manage.
 - **Clean photos.** Every shot is denoised on the phone, tuned to that shot. A clean daylight photo is left alone; a grainy one is cleaned up.
 - **Real lenses only.** Zoom jumps between the ultrawide, main and telephoto lenses instead of cropping the sensor, so nothing is ever a blurry digital zoom.
 
