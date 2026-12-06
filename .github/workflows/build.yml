@@ -2,20 +2,31 @@ name: Build release APK
 
 # Builds and signs the release APK. No debug build.
 #
-# Run it from the Actions tab (Build release APK > Run workflow), or push a tag such as v1.0.0
-# to also attach the APK to a GitHub release.
+# It runs in three ways:
+#   - From the Release workflow (Actions > Release > Run workflow). That is the normal way to publish: it formats the
+#     code, picks the next version, tags it and calls this workflow with the tag.
+#   - When you push a tag such as v1.2.0 yourself: builds that tag and attaches the APK to its release.
+#   - From the Actions tab (Build release APK > Run workflow): a development build (version 1.0.0, code 1), nothing is
+#     published.
 #
-# Signing uses these repository secrets when they exist:
+# Signing uses these repository secrets:
 #   KEYSTORE_BASE64    the .jks or .p12 file, base64 encoded
 #   KEYSTORE_PASSWORD  keystore password
 #   KEY_ALIAS          key alias
 #   KEY_PASSWORD       key password
-# Without them the APK is signed with a throw-away key so it still installs, but a later build
-# signed with a different key cannot update it. Add the secrets once you want a stable key.
+# A release (a tag build) fails before building unless all four exist, because an update only installs over the
+# previous release when both are signed with the same key. A manual run without them still signs with a throw-away
+# key so the APK installs for testing.
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build and publish, such as v1.2.0 (set by the Release workflow)
+        type: string
+        required: true
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
@@ -34,10 +45,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
-      contents: write # only used to attach the APK to a release on tag pushes
+      contents: write # only used to attach the APK to a release
+    env:
+      # The tag being released, or empty for a development build. app/build.gradle.kts turns it into versionName and
+      # versionCode.
+      RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
+      - name: Check the signing secrets for a release
+        if: env.RELEASE_TAG != ''
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::The secret $name is missing. Release $RELEASE_TAG must be signed with the same key as the one before it, or it cannot update it."
+              exit 1
+            fi
+          done
+
       - uses: actions/checkout@v4
         with:
+          # The tag from the Release workflow; empty means the ref that started this run.
+          ref: ${{ inputs.tag }}
           fetch-depth: 0
 
       - uses: gradle/actions/wrapper-validation@v4
@@ -54,6 +86,7 @@ jobs:
 
       # app/lint-baseline.xml is not committed yet, and without this property the release lint check
       # writes it and then aborts the build. Commit the baseline to make the property unnecessary.
+      # RELEASE_TAG (job environment) sets the app's versionName and versionCode.
       - name: Build release APK
         run: ./gradlew :app:assembleRelease -Dlint.baselines.continue=true --stacktrace
 
@@ -103,10 +136,10 @@ jobs:
           if-no-files-found: error
 
       - name: Attach APK to the release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --generate-notes
-          gh release upload "$TAG" dist/nuadyr-camera-release.apk --clobber
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 \
+            || gh release create "$RELEASE_TAG" --title "Nuadyr Camera ${RELEASE_TAG#v}" --generate-notes
+          gh release upload "$RELEASE_TAG" dist/nuadyr-camera-release.apk --clobber

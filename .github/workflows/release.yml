@@ -1,0 +1,197 @@
+name: Release
+
+# One button for a release. Run it from the Actions tab (Release > Run workflow) on main.
+#
+#   1. Checks the four signing secrets exist, so nothing is linted or tagged for a release that cannot be signed.
+#   2. Runs ktlint with auto-fix over the Kotlin sources and commits what it changed to main. Anything it cannot fix
+#      stops the release.
+#   3. Works out the next version from the latest vMAJOR.MINOR.PATCH tag, logs the previous and the new one, and
+#      tags the commit.
+#   4. Calls build.yml, which builds, signs and publishes the APK on a GitHub release.
+#   5. If the build fails before a release exists, the tag is removed again so the next run reuses the version.
+#
+# Versions go up by 0.1 each run: v1.0.0, v1.1.0 ... v1.9.0, v1.10.0, then v2.0.0. The patch part stays 0 because the
+# build and the shared publishing script only accept MAJOR.MINOR.PATCH. Pick "major" to jump to the next X.0.0 early.
+#
+# Needs the repository secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD (see build.yml). The
+# ktlint commit is pushed with the built-in token, so main must allow pushes from GitHub Actions.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "minor = next 0.1 (1.1.0 to 1.2.0), major = next X.0.0 (1.4.0 to 2.0.0)"
+        type: choice
+        options:
+          - minor
+          - major
+        default: minor
+
+# One release at a time; a second run waits instead of racing for the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  KTLINT_VERSION: "1.5.0"
+  # sha256 of the ktlint 1.5.0 binary. Change it together with KTLINT_VERSION.
+  KTLINT_SHA256: a16be01dcc480aab2f55f444b620142152f66e31564b3b9376506d624c28a2ad
+  # The highest minor number before the next major: 1.9.0, 1.10.0, then 2.0.0. 0 turns the rollover off.
+  MAX_MINOR: "10"
+
+jobs:
+  prepare:
+    name: ktlint, version and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Release only from main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run the Release workflow on main (it was started on $GITHUB_REF)."
+            exit 1
+          fi
+
+      - name: Check the signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::The secret $name is missing. A release must be signed with the same key every time, or it cannot update the one before."
+              exit 1
+            fi
+          done
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install ktlint
+        run: |
+          curl -fsSL -o ktlint "https://github.com/pinterest/ktlint/releases/download/${KTLINT_VERSION}/ktlint"
+          echo "${KTLINT_SHA256}  ktlint" | sha256sum -c -
+          chmod +x ktlint
+          sudo mv ktlint /usr/local/bin/ktlint
+          ktlint --version
+
+      # The sources live in the repository root; the nested Nuadyr-Camera-master folder is a stale copy and is skipped.
+      # Rules come from .editorconfig. Exit codes are ignored here: whatever auto-fix could not fix fails the check below.
+      - name: ktlint auto-fix
+        run: ktlint -F "**/*.kt" "**/*.kts" "!Nuadyr-Camera-master/**" "!**/build/**" || true
+
+      - name: Commit the fixes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "ktlint changed nothing." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            git commit -q -m "Format Kotlin with ktlint"
+            git push
+            echo "ktlint fixed $(git show --stat --format= HEAD | tail -n 1 | sed 's/^ *//') and the fixes are committed to main." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: ktlint check
+        run: ktlint "**/*.kt" "**/*.kts" "!Nuadyr-Camera-master/**" "!**/build/**"
+
+      - name: Work out the version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force --quiet
+
+          # Latest release tag, by version order (v1.10.0 is after v1.9.0). Pre-release or other tags are ignored.
+          PREV_TAG="$(git tag --list 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+
+          if [ -z "$PREV_TAG" ]; then
+            PREV_TAG="none"
+            NEXT="1.0.0"
+          else
+            if git describe --exact-match --tags --match "$PREV_TAG" HEAD >/dev/null 2>&1; then
+              echo "::error::HEAD is already released as $PREV_TAG. Commit something first."
+              exit 1
+            fi
+            IFS=. read -r MAJOR MINOR _ <<< "${PREV_TAG#v}"
+            MAJOR=$((10#$MAJOR))
+            MINOR=$((10#$MINOR))
+            if [ "$BUMP" = "major" ]; then
+              NEXT="$((MAJOR + 1)).0.0"
+            elif [ "$MAX_MINOR" -gt 0 ] && [ "$((MINOR + 1))" -gt "$MAX_MINOR" ]; then
+              NEXT="$((MAJOR + 1)).0.0"
+            else
+              NEXT="${MAJOR}.$((MINOR + 1)).0"
+            fi
+          fi
+
+          if git rev-parse -q --verify "refs/tags/v${NEXT}" >/dev/null; then
+            echo "::error::The tag v${NEXT} already exists."
+            exit 1
+          fi
+
+          echo "Previous version: ${PREV_TAG}"
+          echo "New version:      v${NEXT} (bump: ${BUMP})"
+          {
+            echo "### Release version"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Previous | \`${PREV_TAG}\` |"
+            echo "| New | \`v${NEXT}\` |"
+            echo "| Bump | ${BUMP} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "tag=v${NEXT}" >> "$GITHUB_OUTPUT"
+
+      - name: Tag the commit
+        id: tag
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git tag -a "$TAG" -m "Nuadyr Camera ${TAG#v}"
+          git push origin "refs/tags/$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  # Builds the tag, signs the APK and publishes it on the GitHub release (see build.yml).
+  build:
+    name: Build and publish
+    needs: prepare
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
+
+  # A tag with no release behind it would skip a version number, so take it back.
+  cleanup:
+    name: Remove the tag of a failed release
+    needs: [prepare, build]
+    if: ${{ always() && needs.prepare.outputs.tag != '' && needs.build.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the tag unless a release already exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "A release for $TAG exists, so its tag stays."
+          else
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"
+            echo "The build failed before a release was made. Deleted the tag $TAG, so the next run reuses that version." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
